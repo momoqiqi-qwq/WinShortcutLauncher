@@ -147,6 +147,49 @@
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent), transparent 76%);
 }
 
+/* v215: 「图标」框可以直接把文件拖进来 —— 悬停高亮 + 底下一个小预览。 */
+.icon-drop-field {
+  padding: 8px;
+  margin: -8px;
+  border-radius: 12px;
+  transition: background-color .14s ease, box-shadow .14s ease;
+}
+
+.icon-drop-field.is-drop-active {
+  background: color-mix(in srgb, var(--accent), transparent 90%);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent), transparent 45%);
+}
+
+.icon-drop-field.is-drop-active textarea {
+  border-color: var(--accent);
+  border-style: dashed;
+}
+
+.icon-drop-hint {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.icon-drop-preview {
+  width: 22px;
+  height: 22px;
+  flex: 0 0 auto;
+  border-radius: 6px;
+  object-fit: contain;
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+}
+
+.icon-drop-preview.is-empty {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
 .edit-dialog-actions {
   display: flex;
   justify-content: flex-end;

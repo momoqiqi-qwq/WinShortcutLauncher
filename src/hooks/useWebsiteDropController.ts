@@ -5,6 +5,7 @@ import { useDragDrop } from './useDragDrop';
 import { useAppStore } from '../stores/appStore';
 import { uiWebsiteNameChoice } from '../lib/uiDialog';
 import { createUrlShortcut } from '../lib/createShortcutItems';
+import { resolveWebsiteTitle, shouldApplyDeferredWebsiteTitle, websiteMetadataPatch } from '../lib/websiteTitle';
 import { buildOnlineFaviconUrl } from '../lib/faviconProviders';
 import { showLauncherNotice } from '../lib/notify';
 import {
@@ -27,6 +28,7 @@ import {
   type NativeExternalDragStatePayload,
   type NativeExternalDropPayload,
 } from '../lib/nativeExternalDrop';
+import { consumeIconDrop, isIconDropZoneAt, isIconDropZoneElement, toCssPoint } from '../lib/iconDrop';
 import { isStartMenuDirectory } from '../lib/startMenu';
 import { isMappedDirectory } from '../lib/mappedFolder';
 import { copyHtmlIntoFolder, getHtmlPath, isHtmlDirectory } from '../lib/htmlFolder';
@@ -56,11 +58,6 @@ async function resolveDroppedWebsiteIcon(url: string, saveLocal: boolean, provid
     if (localIcon) return localIcon;
   }
   return buildOnlineFaviconUrl(url, providerId as any);
-}
-
-async function resolveDroppedWebsiteTitle(url: string) {
-  const title = await invoke<string>('fetch_website_title', { url }).catch(() => '');
-  return cleanDroppedTitle(title || '', url);
 }
 
 function elapsedMs(timing: DropTiming) {
@@ -100,14 +97,14 @@ function isDropAcceptingDirectory(directory?: Directory) {
   return kind === 'normal' || kind === 'startMenu' || kind === 'mapped' || kind === 'notes' || kind === 'html';
 }
 
-function findDropGroupId(target: EventTarget | null) {
-  if (!(target instanceof Element)) return null;
-  return target.closest<HTMLElement>('[data-group-id]')?.dataset.groupId ?? null;
-}
-
 function findDropDirectoryId(target: EventTarget | null) {
   if (!(target instanceof Element)) return null;
   return target.closest<HTMLElement>('[data-directory-id]')?.dataset.directoryId ?? null;
+}
+
+function findDropGroupId(target: EventTarget | null) {
+  if (!(target instanceof Element)) return null;
+  return target.closest<HTMLElement>('[data-group-id]')?.dataset.groupId ?? null;
 }
 
 function previewDropGroupId(target: EventTarget | null) {
@@ -123,14 +120,8 @@ function targetFromClientPoint(x?: number, y?: number) {
   const rawX = Number(x);
   const rawY = Number(y);
   const dpr = Math.max(1, window.devicePixelRatio || 1);
-  const candidates = [[rawX, rawY], [rawX / dpr, rawY / dpr]];
-  let fallback: Element | null = null;
-  for (const [clientX, clientY] of candidates) {
-    const element = document.elementFromPoint(clientX, clientY);
-    if (!fallback) fallback = element;
-    if (element?.closest('[data-directory-id], [data-group-id]')) return element;
-  }
-  return fallback;
+  // Windows OLE / Tauri 提供物理坐标；elementFromPoint 使用 CSS 像素。
+  return document.elementFromPoint(rawX / dpr, rawY / dpr);
 }
 
 function resolvePreferredTarget(target: EventTarget | null): DropTargetSelection {
@@ -215,7 +206,7 @@ function appendDroppedTextToNote(directoryId: string, rawText: string) {
  * 只复制不移动：原件留在用户拖出来的地方。
  * 文件夹也可以拖（整页连同 css/js/图片一起过去），重名不会覆盖，会自动加序号。
  */
-async function copyDroppedHtml(directoryId: string, paths: string[]) {
+export async function copyDroppedHtml(directoryId: string, paths: string[]) {
   const clean = paths.map((path) => path.trim()).filter(Boolean);
   if (!clean.length) return;
   const directory = findDirectoryById(directoryId);
@@ -228,10 +219,26 @@ async function copyDroppedHtml(directoryId: string, paths: string[]) {
   try {
     const result = await copyHtmlIntoFolder(root, clean);
     const parts: string[] = [];
-    if (result.copied.length) parts.push(`已复制 ${result.copied.length} 个页面到「${label}」`);
+    if (result.copied.length) {
+      const state = useAppStore.getState();
+      const group = state.groups.find((entry) => entry.directories.some((item) => item.id === directoryId && isHtmlDirectory(item) && getHtmlPath(item) === root));
+      if (group) {
+        if (result.containsFolders) state.updateHtmlView(directoryId, { recursive: true });
+        await state.refreshHtmlFolder(directoryId, true);
+        if (useAppStore.getState().htmlError[directoryId]) {
+          parts.push(`已复制到「${label}」，但刷新失败：${useAppStore.getState().htmlError[directoryId]}`);
+        } else {
+          parts.push(`已复制 ${result.copied.length} 个文件或文件夹到「${label}」`);
+        }
+        // 复制完成后进入实际接收的子目录，立即展示新卡片。
+        state.setActiveGroup(group.id);
+        state.setActiveDirectory(directoryId);
+      } else {
+        parts.push(`已复制到「${label}」原绑定的文件夹，目录配置已变更`);
+      }
+    }
     if (result.skipped.length) parts.push(`${result.skipped.length} 个跳过：${result.skipped[0]}`);
     showLauncherNotice(parts.length ? parts.join('；') : '没有复制任何页面');
-    if (result.copied.length) await useAppStore.getState().refreshHtmlFolder(directoryId);
   } catch (error) {
     showLauncherNotice(`复制到「${label}」失败：${String(error)}`);
   }
@@ -296,7 +303,7 @@ export function useWebsiteDropController({ disabled }: WebsiteDropControllerOpti
     if (isStartMenuDirectory(mirrorDirectory) || isMappedDirectory(mirrorDirectory)) {
       const isMapped = isMappedDirectory(mirrorDirectory);
       const label = isMapped ? '映射文件夹' : '开始菜单';
-      const urlName = cleanDroppedTitle(link.name || '', link.url)
+      const urlName = await resolveWebsiteTitle(link.url, link.name)
         || websiteAddressName(link.url)
         || createUrlShortcut(link.url).name;
       try {
@@ -313,11 +320,7 @@ export function useWebsiteDropController({ disabled }: WebsiteDropControllerOpti
     }
 
     const droppedName = cleanDroppedTitle(link.name || '', link.url);
-    timing.titleExpected = !droppedName;
-    if (droppedName) {
-      timing.titleMs = 0;
-      timing.titleSource = 'browser';
-    }
+    timing.titleExpected = true;
     const shouldPromptRename = state.behavior.promptRenameDroppedWebsite !== false;
     const addressName = websiteAddressName(link.url) || createUrlShortcut(link.url).name;
     let titlePromise: Promise<string> | null = null;
@@ -325,9 +328,9 @@ export function useWebsiteDropController({ disabled }: WebsiteDropControllerOpti
 
     const loadTitle = () => {
       if (!titlePromise) {
-        titlePromise = resolveDroppedWebsiteTitle(link.url).finally(() => {
+        titlePromise = resolveWebsiteTitle(link.url, droppedName).finally(() => {
           timing.titleMs = elapsedMs(timing);
-          timing.titleSource = 'network/cache';
+          timing.titleSource = droppedName ? 'browser' : 'network/cache';
           logDropTiming(timing);
         });
       }
@@ -349,18 +352,19 @@ export function useWebsiteDropController({ disabled }: WebsiteDropControllerOpti
     };
 
     let finalName = droppedName || createUrlShortcut(link.url).name;
+    let applyLateTitle = !shouldPromptRename;
     let selectedBrowserRoute: BrowserRouteOverride | undefined;
     let selectedSingleClickAction: ItemClickAction | undefined;
     let selectedDoubleClickAction: ItemClickAction | undefined;
     // v156: 标题请求立刻起跑，和对话框首帧并行。
     // 原实现要等对话框 rAF 回调才发请求，白白多等一帧到几帧；这里提前，
     // 上面 uiWebsiteNameChoice 传的仍是同一个 in-flight promise，不会重复请求。
-    if (!droppedName) void loadTitle();
+    void loadTitle();
     if (shouldPromptRename) {
       const choice = await uiWebsiteNameChoice(
         finalName,
         addressName,
-        droppedName ? undefined : loadTitle,
+        loadTitle,
         () => {
           if (timing.dialogShownMs == null) timing.dialogShownMs = elapsedMs(timing);
           void loadIcon();
@@ -375,12 +379,12 @@ export function useWebsiteDropController({ disabled }: WebsiteDropControllerOpti
       );
       if (!choice) return;
       finalName = choice.name.trim().slice(0, 120);
+      applyLateTitle = shouldApplyDeferredWebsiteTitle(choice);
       selectedBrowserRoute = choice.browserRoute;
       selectedSingleClickAction = choice.singleClickAction;
       selectedDoubleClickAction = choice.doubleClickAction;
     } else {
       void loadIcon();
-      if (!droppedName) void loadTitle();
     }
 
     const item = createUrlShortcut(link.url, finalName);
@@ -390,14 +394,16 @@ export function useWebsiteDropController({ disabled }: WebsiteDropControllerOpti
     state.addItems(resolvedTarget.groupId, resolvedTarget.directoryId, [item]);
     showLauncherNotice(`已添加网站：${item.name}`);
 
-    const [icon, lateTitle] = await Promise.all([
-      loadIcon(),
-      shouldPromptRename || droppedName ? Promise.resolve('') : loadTitle(),
+    const applyMetadata = (icon: string, title: string) => {
+      const currentState = useAppStore.getState();
+      const patch = websiteMetadataPatch(item, currentState.getItemById(item.id), icon, title);
+      if (Object.keys(patch).length) currentState.updateItem(item.id, patch);
+    };
+    // 中文标题就绪即可显示，不等待较慢的图标服务。
+    await Promise.all([
+      loadIcon().then((icon) => applyMetadata(icon, '')),
+      applyLateTitle ? loadTitle().then((title) => applyMetadata('', title)) : Promise.resolve(),
     ]);
-    const patch: Record<string, string> = {};
-    if (icon) patch.icon = icon;
-    if (lateTitle) patch.name = lateTitle;
-    if (Object.keys(patch).length) useAppStore.getState().updateItem(item.id, patch);
   }, [disabled]);
 
   const handleDropPaths = useCallback((paths: string[], preferredTarget?: DropTargetSelection, timingSource: DropTiming['source'] = 'html', startedAt = performance.now()) => {
@@ -454,9 +460,19 @@ export function useWebsiteDropController({ disabled }: WebsiteDropControllerOpti
       setWebDragHover(false);
       setExternalDropTargetGroupId(null);
       if (disabled) return;
+      // v215: 落在「编辑快捷项目 → 图标」框里的文件是图标来源，不是要新建的项目。
+      if (consumeIconDrop({ paths: payload.paths || [], point: toCssPoint(payload.x, payload.y) })) return;
       const startedAt = performance.now();
       const pointTarget = targetFromClientPoint(payload.x, payload.y);
       const preferredTarget = resolvePreferredTarget(pointTarget);
+
+      // 文件可能同时携带网页地址；HTML 子目录优先接收真实文件。
+      const paths = (payload.paths || []).filter(Boolean);
+      const fileTarget = preferredTarget ?? activeFallbackTarget();
+      if (paths.length && fileTarget && isHtmlDirectory(findDirectoryById(fileTarget.directoryId))) {
+        handleDropPaths(paths, fileTarget, 'native', startedAt);
+        return;
+      }
 
       // v150: 拖到便签子目录：原始文字优先（微信 / QQ 会话文本），没有文字才落网址。
       const noteTarget = resolveNoteTarget(preferredTarget);
@@ -474,7 +490,6 @@ export function useWebsiteDropController({ disabled }: WebsiteDropControllerOpti
         return;
       }
 
-      const paths = (payload.paths || []).filter(Boolean);
       if (paths.length) {
         handleDropPaths(paths, preferredTarget, 'native', startedAt);
         return;
@@ -496,6 +511,12 @@ export function useWebsiteDropController({ disabled }: WebsiteDropControllerOpti
 
     void listen<NativeExternalDragStatePayload>(NATIVE_EXTERNAL_DRAG_STATE_EVENT, ({ payload }) => {
       if (disabled) return;
+      // v215: 光标压在图标框上时不要弹「拖到这里新建项目」的落点提示。
+      if (payload.hovering && isIconDropZoneAt(payload.x, payload.y)) {
+        setWebDragHover(false);
+        setExternalDropTargetGroupId(null);
+        return;
+      }
       setWebDragHover(Boolean(payload.hovering));
       if (!payload.hovering) {
         setExternalDropTargetGroupId(null);
@@ -518,6 +539,8 @@ export function useWebsiteDropController({ disabled }: WebsiteDropControllerOpti
   // v175: 原生拖拽也带上落点坐标 —— 拖到左侧某个 HTML 子目录上时才复制到「那个」文件夹，
   // 而不是一律落到当前打开的子目录。
   const { dragHover } = useDragDrop((paths, point) => {
+    // v215: 落在「编辑快捷项目 → 图标」框里的文件喂给图标字段，不再新建项目。
+    if (consumeIconDrop({ paths, point: toCssPoint(point?.x, point?.y) })) return;
     const target = point ? resolvePointTarget(point) : undefined;
     handleDropPaths(paths, target, 'native');
   }, !disabled);
@@ -533,6 +556,12 @@ export function useWebsiteDropController({ disabled }: WebsiteDropControllerOpti
       event.preventDefault();
       event.stopPropagation();
       if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+      // v215: 压在图标框上时不显示「拖到这里新建项目」的落点提示。
+      if (isIconDropZoneElement(event.target)) {
+        setWebDragHover(false);
+        setExternalDropTargetGroupId(null);
+        return;
+      }
       setWebDragHover(true);
       setExternalDropTargetGroupId(previewDropGroupId(event.target));
     }
@@ -542,6 +571,11 @@ export function useWebsiteDropController({ disabled }: WebsiteDropControllerOpti
       event.preventDefault();
       event.stopPropagation();
       if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+      if (isIconDropZoneElement(event.target)) {
+        setWebDragHover(false);
+        setExternalDropTargetGroupId(null);
+        return;
+      }
       setWebDragHover(true);
       setExternalDropTargetGroupId(previewDropGroupId(event.target));
     }
@@ -567,7 +601,21 @@ export function useWebsiteDropController({ disabled }: WebsiteDropControllerOpti
       const typeSummary = getDropTypeSummary(dataTransfer);
       const urlShortcutFile = getDroppedUrlShortcutFile(dataTransfer);
       const files = extractDroppedFilePaths(dataTransfer);
+      // v215: 落在「编辑快捷项目 → 图标」框里的文件是图标来源，不是要新建的项目。
+      if (files.length && consumeIconDrop({ paths: files, point: { x: event.clientX, y: event.clientY } })) {
+        setWebDragHover(false);
+        setExternalDropTargetGroupId(null);
+        return;
+      }
       const preferredTarget = resolvePreferredTarget(event.target);
+
+      const fileTarget = preferredTarget ?? activeFallbackTarget();
+      if (files.length && fileTarget && isHtmlDirectory(findDirectoryById(fileTarget.directoryId))) {
+        setWebDragHover(false);
+        setExternalDropTargetGroupId(null);
+        handleDropPaths(files, fileTarget, 'html', startedAt);
+        return;
+      }
 
       // v150: 拖到便签子目录：优先落原始文字（微信 / QQ 会话文本），没有文字再落网址。
       const noteTarget = resolveNoteTarget(preferredTarget);

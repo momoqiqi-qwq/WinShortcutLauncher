@@ -1,7 +1,7 @@
-import { invoke } from '@tauri-apps/api/core';
+import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
-import { ChevronRight, ClipboardCopy, ClipboardPaste, Copy, CopyPlus, FolderOpen, ImagePlus, Palette, Pencil, Pin, PinOff, RefreshCw, RotateCcw, Scissors, Shield, Sparkles, Trash2, CheckSquare, Type } from 'lucide-react';
-import { useMemo, useState, type FormEvent } from 'react';
+import { ChevronRight, ClipboardCopy, ClipboardPaste, Copy, CopyPlus, FolderOpen, ImagePlus, Maximize, Palette, Pencil, Pin, PinOff, RefreshCw, RotateCcw, Scissors, Shield, Sparkles, Trash2, CheckSquare, Type } from 'lucide-react';
+import { useMemo, useState, useEffect, useRef, type FormEvent } from 'react';
 import type { BrowserRouteOverride, ContextMenuState, ItemClickAction, ShortcutItem, ShortcutType } from '../../types';
 import { useAppStore } from '../../stores/appStore';
 import { byOrder } from '../../lib/sort';
@@ -19,6 +19,20 @@ import { isStartMenuItemId } from '../../lib/startMenu';
 import { isMappedItemId } from '../../lib/mappedFolder';
 import { clampTextBoxFontSize, defaultTextBoxCard, textBoxDisplayName, type TextBoxAlign } from '../../lib/textBox';
 import { resolveImageCardZoom } from '../../lib/imageCard';
+import { collectDirectoryPreviews, previewableItemsOfDirectory, toPreviewSrc } from '../../lib/imagePreview';
+import { openImagePreview, updateImagePreviewEntries } from '../../stores/imageViewerStore';
+import { listen } from '@tauri-apps/api/event';
+import { chooseIconResolveCommand, isDirectImageSource, resolveIconDataUrl } from '../../lib/iconCache';
+import {
+  isAbsoluteFilePath,
+  iconDropDisplayName,
+  isDragPointInside,
+  isIconImagePath,
+  pickIconDropPath,
+  pointInsideElement,
+  registerIconDropHandler,
+} from '../../lib/iconDrop';
+import { NATIVE_EXTERNAL_DRAG_STATE_EVENT, type NativeExternalDragStatePayload } from '../../lib/nativeExternalDrop';
 
 interface ItemContextMenuProps {
   menu: Extract<ContextMenuState, { kind: 'item' }>;
@@ -64,7 +78,75 @@ function ItemEditDialog({ item, onSave, onCancel }: {
   const [text, setText] = useState(item.textBox?.text ?? '');
   const [fontSize, setFontSize] = useState(String(item.textBox?.fontSize ?? 15));
   const [textAlign, setTextAlign] = useState<TextBoxAlign>(item.textBox?.align ?? 'left');
+  // v215: 「图标」框支持把文件直接拖进来 —— 拖进来的文件就是项目的新图标来源。
+  const [iconDropActive, setIconDropActive] = useState(false);
+  const [iconPreview, setIconPreview] = useState('');
+  const iconDropRef = useRef<HTMLDivElement | null>(null);
   const isText = type === 'text';
+
+  // v215: 落点压在图标框上就把这次拖入吃掉，交给图标字段，而不是在外面新建项目。
+  useEffect(() => registerIconDropHandler((request) => {
+    if (!pointInsideElement(iconDropRef.current, request.point)) return false;
+    const dropped = pickIconDropPath(request.paths);
+    setIconDropActive(false);
+    if (!dropped || !isAbsoluteFilePath(dropped)) {
+      showLauncherNotice('这个文件当不了图标：请拖图片（png / jpg / webp / gif / svg / ico）或 exe、lnk');
+      return true;
+    }
+    setIcon(dropped);
+    showLauncherNotice(isIconImagePath(dropped)
+      ? `已把「${iconDropDisplayName(dropped)}」设为图标，点保存生效`
+      : `已用「${iconDropDisplayName(dropped)}」的图标，点保存生效`);
+    return true;
+  }), []);
+
+  // v215: 拖拽悬停时框内高亮，告诉用户「这里可以松手」。
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void listen<NativeExternalDragStatePayload>(NATIVE_EXTERNAL_DRAG_STATE_EVENT, ({ payload }) => {
+      if (!payload.hovering) {
+        setIconDropActive(false);
+        return;
+      }
+      setIconDropActive(isDragPointInside(iconDropRef.current, payload.x, payload.y));
+    }).then((off) => {
+      if (disposed) off();
+      else unlisten = off;
+    }).catch((error) => console.error('[icon-drop] drag state listener failed', error));
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
+
+  // v215: 图标框下面给一张小预览 —— 拖进去的路径是否真的能出图，一眼就能看出来。
+  useEffect(() => {
+    const raw = icon.trim();
+    if (!raw) {
+      setIconPreview('');
+      return;
+    }
+    if (isDirectImageSource(raw)) {
+      setIconPreview(raw);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void resolveIconDataUrl(chooseIconResolveCommand(raw, false), raw)
+        .then((dataUrl) => {
+          if (!cancelled) setIconPreview(dataUrl || '');
+        })
+        .catch(() => {
+          if (!cancelled) setIconPreview('');
+        });
+    }, 160);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [icon]);
+
   const router = useAppStore((state) => state.browserRouter);
   const globalLaunchMode = useAppStore((state) => state.behavior.launchMode);
   const { catalog } = useBrowserCatalog(router.customBrowsers);
@@ -206,15 +288,31 @@ function ItemEditDialog({ item, onSave, onCancel }: {
           </div>
         )}
         {!isText && (
-          <label className="edit-field">
+          <div
+            className={`edit-field icon-drop-field${iconDropActive ? ' is-drop-active' : ''}`}
+            ref={iconDropRef}
+            onDragOver={(event) => {
+              if (event.dataTransfer?.types?.includes('Files')) setIconDropActive(true);
+            }}
+            onDragLeave={() => setIconDropActive(false)}
+            onDrop={() => setIconDropActive(false)}
+          >
             <span>图标</span>
             <textarea
               rows={3}
-              placeholder="可填 data:image/base64、相对路径 icons/app.png、本地图标路径、/system/imageres.dll,0"
+              placeholder="可填 data:image/base64、相对路径 icons/app.png、本地图标路径、/system/imageres.dll,0；也可以把图片 / exe / 快捷方式直接拖进这个框"
               value={icon}
               onChange={(event) => setIcon(event.target.value)}
             />
-          </label>
+            <small className="icon-drop-hint">
+              {iconPreview
+                ? <img className="icon-drop-preview" src={iconPreview} alt="" draggable={false} />
+                : <span className="icon-drop-preview is-empty"><ImagePlus size={13} /></span>}
+              <span>{iconDropActive
+                ? '松手就用它当这个项目的图标'
+                : '把图片、exe 或快捷方式拖到这里，就等于填了它的图标；拖入后点保存生效'}</span>
+            </small>
+          </div>
         )}
         <div className="edit-dialog-actions">
           <button type="button" className="btn-secondary" onClick={onCancel}>取消</button>
@@ -307,6 +405,18 @@ export function ItemContextMenu({ menu, onClose }: ItemContextMenuProps) {
 
   function moveActionItemsToDirectory(directoryId: string) {
     actionItemIds.forEach((id) => moveItemToDirectory(id, directoryId));
+    onClose();
+  }
+
+  /** v199: 「放大预览」—— 和双击走同一套流程：先授权协议作用域，再换成 asset 地址。 */
+  async function openImagePreviewAction() {
+    const path = currentItem.path;
+    try {
+      openImagePreview({ src: await toPreviewSrc(path), path, name: currentItem.name || '图片' });
+      void collectDirectoryPreviews(previewableItemsOfDirectory(activeDirectory)).then(updateImagePreviewEntries).catch(() => undefined);
+    } catch (error) {
+      showLauncherNotice(`打不开预览：${String(error)}`);
+    }
     onClose();
   }
 
@@ -568,6 +678,11 @@ export function ItemContextMenu({ menu, onClose }: ItemContextMenuProps) {
           </div>
         ) : (
           <>
+            {isImageCard && (
+              <div className="menu-item" onMouseEnter={() => setOpenSubmenu(null)} onClick={() => void openImagePreviewAction()}>
+                <span>放大预览 / 提取文字</span><Maximize size={14} />
+              </div>
+            )}
             <div className="menu-item" onClick={() => { launchShortcutItem(currentItem, false).catch((error) => uiAlert(`启动失败：${String(error)}`)); onClose(); }}>打开</div>
             <div className="menu-item" onClick={() => { launchShortcutItem(currentItem, true).catch((error) => uiAlert(`启动失败：${String(error)}`)); onClose(); }}>
               <span>以管理员身份运行</span><Shield size={14} />
