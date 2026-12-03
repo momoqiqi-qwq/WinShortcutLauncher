@@ -4,6 +4,519 @@
 
 ---
 
+## V273（最新）— 仓库整理：补齐 .gitignore、清掉根目录历史垃圾
+
+- `.gitignore` 追加 `tmp/`、`.dsh-vision-router/`、`.workbuddy-ai/` 三条，本地调试与 AI 助手临时目录不再往 `git status` 里灌噪声。
+- 删除根目录 8 个历史构建日志（`build.log`、`build-v136.log` 等）、一个误留的 `.dat`，以及 4 个乱码名的一次性 `.bat`（内容都只是 `call build.bat`）。`build.bat`、`build-dev.bat` 是仓库跟踪的构建入口，保留。
+- 本次把 V216–V272 积压的 113 个文件改动（+7072/−960）一次性提交，并合并远端 17 个 README 文档提交。四处版本号同步到 0.1.273。
+
+## V272 — 相邻同色组合自动填满大图旁的空位
+
+- 开启同色成组框后，新加入的卡片会优先填进组内已有的空位。宽度和高度都放得下时才补位，放不下则按原有规则排列。
+- 调整窗口大小、卡片尺寸或间距后自动重算。整组外框覆盖补位后的成员。
+
+## V271 — 从浏览器拖网页 / HTML / 文件过来时，贴边隐藏的面板提前自己滑出来（可关）
+
+- **问题**：面板贴边隐藏后只剩几像素的触发条；从浏览器拖一条链接、一张图、一个 HTML 文件过来时，得先把指针精确塞进那条缝里，面板才肯出来 —— 而且这一步依赖「自动回弹」开关，回弹一关，悬停触发条根本不弹，拖放的落点等于作废。
+- **做法：两条通路，都跟悬停解耦**（`src-tauri/src/edge_dock_native.rs`）
+  - **提前显示（主通路）**：主循环每轮读一次左键状态和指针位置。按住左键、移动超过 12 px、**拖动源窗口的几何没有变化**（拖窗口会让窗口跟着走，OLE 拖放不会）、**指针已经离开源窗口**（排除「在浏览器页面里拖图片换标签」这类原地拖动）、且指针离隐藏位置 220 px 以内 —— 四个条件同时成立，就按触发条悬停那条一模一样的动画路径把面板滑出来（`DRAG_APPROACH_PX`、`DragProbe`）。
+  - **落点兜底**：OLE 的 `DragEnter`（`src-tauri/src/native_browser_drop.rs`）里也调一次 `reveal_for_external_drag()`，兜住「指针直接落进触发条 / 面板位置」的情况。
+- **拖动期间不会被「离开就收起」打断**：新增 `drag_revealed` 参与 `OpenedByStrip` 的收起判断，指针还停在浏览器那边时面板一直挂着；松手且指针不在面板上，就把它改回正常可收起的姿态，让既有的离开逻辑动画收回（不会一直挂在外面等用户碰它一次）。
+- **不再依赖「自动回弹」**：`AutoHidden` 臂的展开条件从「回弹开关 && 指针压在可见像素上」扩成「… || 拖动提前显示」，所以回弹关掉时拖进来依然会弹。
+- **设置开关**：行为设置「拖动文件或网页时提前显示面板」（`revealPanelOnExternalDrag` → Rust 字段 `revealOnExternalDrag`，默认开启）。关掉后两条通路都不动作，退回原来的悬停触发条行为。位置：设置 → 拖动（`src/components/Settings/DragSettingsSection.tsx`）。
+- 涉及文件：`src-tauri/src/edge_dock_native.rs`、`src-tauri/src/native_browser_drop.rs`、`src/hooks/useStableEdgeDock.ts`、`src/types.ts`、`src/stores/appStore/defaults.ts`、`src/stores/appStore/normalizers.ts`、`src/App.tsx`、`src/components/Settings/DragSettingsSection.tsx`。版本号四处同步到 0.1.271。
+
+## V270 — 右键直接把图片文件变成图片卡片（图片格式专属），并支持还原
+
+- **问题**：图片卡片（v188）一直只有一条入口 —— 在空白处右键「添加图片」重新选一次文件。已经在列表里的图片项目（拖进来、或早年当普通文件加进来的）看着就是「图标 + 名字」，没有任何办法把它变成铺满图片的卡片，除非删了再加。这次把入口补到项目右键菜单上。
+- **新菜单项：变成图片卡片**（`src/components/ContextMenu/ItemContextMenu.tsx`）：右键命中条件就是**图片格式的文件项目** —— `type === 'file'` 且路径扩展名落在 `IMAGE_CARD_EXTENSIONS`（png / apng / jpg / jpeg / jfif / webp / gif / bmp / avif / svg / ico）里，且还不是图片卡片。点一下 `updateItem` 落 `imageSize: {240,180}` + `imageFit: 'cover'`，卡片立刻从「图标 + 名字」变成图片本身铺满，之后照旧拖边框/四角改大小、悬停 Ctrl + 滚轮缩放（v198 那套手势不用改一行）。网址项目、文件夹项目、非图片格式的文件一律不出现这个按钮；开始菜单 / 映射文件夹里的条目也不出现 —— 镜像目录的条目是真实文件，配置里没地方存 `imageSize`，加了也存不下来。
+- **配套的还原项：还原成图标卡片**：图片卡片右键可以直接退回普通卡片，四个字段（`imageSize` / `imageFit` / `imageZoom` / `imageCrop`）一起清掉。只清 `imageSize` 的话会留下孤立的缩放倍数和框选矩形，下次再变回图片卡片就会把上一次的放大倍数（甚至别张图上的框选）带回来。
+- **逻辑放库不放在组件里**（`src/lib/imageCard.ts`）：新增 `canBecomeImageCard(item)`、`imageCardPatch()`、`iconCardPatch()`。`imageCardPatch()` 跟空白处「添加图片」用的是同一组值（默认尺寸 + 裁切铺满），所以两条入口做出来的卡片手感完全一样；判断用扩展名，不读盘、不开文件。
+- **测试**：新增 `src/lib/__tests__/imageCardConvert.test.ts`（6 例：能变的、已经是卡片不再给入口的、exe/txt/空路径/网址/文件夹这些非图片一律 false、null 不炸、两个补丁的字段集合）。
+- 涉及文件：`src/lib/imageCard.ts`、`src/components/ContextMenu/ItemContextMenu.tsx`、`src/lib/__tests__/imageCardConvert.test.ts`（新）。版本号四处同步到 0.1.270。
+
+## V269 — Link Drop 落地三处隐患：卡片 id 撞车、重试额度被快照烧光、队列丢落点
+
+- **卡片 id 撞车（真 bug，已复现）**：落地卡片的 id 原来是 `'link-' + 收件箱条目 id`，而 Rust 的 `merge()` 按 url 合并收件箱条目 —— 同一条链接先后发到两个不同子目录时，收件箱里始终是同一行、同一个 id，于是两个目录各长出一张 id 完全相同的卡片。实测：先落 `d1` 再落 `d2`，`d1 = ["link-a1"]`、`d2 = ["link-a1"]`。现在 id 后面加一段随机后缀（`src/lib/linkDropLanding.ts` 的 `toShortcutItem`），同一目录内的去重仍由 url 归一化负责，互不影响。
+- **重试额度被快照烧光**：老 hook 是「items 一变就重试、失败 +1、三次停手」，但 `link_drop_set_targets` 自己也会推一次全量快照，等于每次推目录树都白扣一次额度，一过性失败（配置还没读出来、IndexedDB 正忙）能在半秒内把三次烧完、然后永久卡在「待落地」。现在新增 `src/lib/linkDropRetry.ts`：失败后按 1.5s → 5s → 15s → 45s 退避，5 次才放弃，等待期间用 `setTimeout` 自己唤醒（`src/hooks/useLinkDropLanding.ts` 里的 `tick`），不靠新快照推动；最后一条失败会明确提示「试了 5 次都落不了地：<原因>」。
+- **推目录树失败被当成「推过了」**：`setTargets()` 原来把 invoke 失败也返回 0（与「推成功但一个配置都没有」不可区分），`publishLinkDropTargets()` 于是先记签名再发送 —— 一次失败的推送会让后续同内容重推被跳过。现在失败返回 -1，只有真正送到才记录签名。
+- **空链接兜底**：`landLinkDropItems` 现在直接拒绝纯空白的 url（记 failed，原因「链接是空的」），不再往目录里塞一张 path 为空白串的卡片。
+- **扩展 0.2.3 · 队列别丢落点**：离线队列的去重键从 `sourceType|url` 改成 `sourceType|url|配置|父目录|子目录` —— 否则同一条链接先「只进收件箱」、再选目录发一次时，第二次会被当成重复直接丢掉，选好的落点跟着没了。`enqueue()` 改成返回「这次真正进队列几条」，「已入队 N 条」不再把整个队列长度当成这一批的数量；重复被丢弃时提示「已经在队列里了，没有重复入队」，不再说成「发送失败，检查连接」（书签页同样处理，并按「已发出 / 已入队 / 重复」分开报数）。
+- **测试**：新增 `src/lib/__tests__/linkDropRetry.test.ts`（2 例）与 `linkDropLanding.test.ts` 两条回归（同 url 两目录 id 不同、空链接不落地），全套 84 文件 / 639 例通过；`npm run typecheck`、扩展 `tsc --noEmit` 均干净。
+- 涉及文件：`src/lib/linkDropLanding.ts`、`src/lib/linkDropRetry.ts`（新）、`src/hooks/useLinkDropLanding.ts`、`src/lib/linkDrop.ts`、`src/lib/linkDropTargets.ts`、`src/lib/__tests__/linkDropLanding.test.ts`、`src/lib/__tests__/linkDropRetry.test.ts`（新）；扩展 `src/lib/types.ts`、`src/entrypoints/background.ts`、`src/views/CurrentView.tsx`、`src/views/BookmarksView.tsx`。版本号四处同步到 0.1.269，扩展 0.2.3。
+
+## V268 — Link Drop 发送时选落点：配置 → 父目录 → 子目录，直接落地成卡片
+
+- **发送前先问落点**：扩展里点「发送到 Link Hub」先弹底部抽屉（`src/components/TargetSheet.tsx`），三步走完才真正发送：选配置档案 → 选父目录 → 选子目录。面包屑可回跳（`主工作台 › 开发 › 选子目录`），右下角永远留一条「只发到收件箱（不落地）」——不想归类的人一步都不用走。
+- **落点跟着启动器实时变**：切配置、加分组、改名、删目录之后 600ms 内自动重新上报（`src/lib/linkDropTargets.ts`：先 `subscribe` store 的 `state.groups` 变化做防抖触发，再 `JSON` 签名去重，没变就不发包）。扩展侧 `ld:targets` 现取现用，1.8s 超时回空数组让用户能用「只发收件箱」继续。
+- **落地是「在目标子目录里长卡片」而不是再点一次**：收件箱里带 `target` 的条目由 `src/hooks/useLinkDropLanding.ts` 消化——`landLinkDropItems()` 把 url 归一化（去 hash、去尾斜杠、去 `www.`、去默认端口，保留 query）后与该目录已有条目比对，重复就跳过并提示，成功则 `addItems()` 直接长卡片，然后 `markLanded()` 把收件箱那条打上「已落地」徽章（不删，留痕）。单条最多重试 3 次，`running` Set 防重入。
+- **跨配置也能落**（`src/lib/linkDropLanding.ts`）：目标不是当前配置时，读存档 → 只改那一份的 groups → 写回；写盘失败就把刚算成功的 landed 全部撤回、整体记 failed，不给假成功。
+- **Rust 侧**（`src-tauri/src/link_hub.rs`）：新增 `link-drop.targets` 请求/应答与 `link_drop_set_targets` / `link_drop_mark_landed` 两个命令；`LinkDropItem` 加 `target` 与 `landed_at`；`merge()` 收到带 target 的同 url 条目时覆盖落点并清零 landed_at（重选落点后要能重新落地）；Hello 应答多回 `targets: true`，扩展据此判断对面是否支持选落点。
+- **实测证据**：headless Chrome（`Extensions.loadUnpacked` 装载，本机 Chrome 157 已不认 `--load-extension`）+ 零依赖 mock hub，抓到两条 `link-drop.items`——选完落点那条带 `target:{profileId:'p1',profileName:'主工作台',groupId:'g1',groupName:'开发',directoryId:'d1',directoryName:'工具'}`；「只发到收件箱」那条没有 target。再点一次时抽屉直接停在子目录那一步（记住上次选择）。
+- **扩展 0.2.2**：`TargetSheet` / `targets.ts` 记住上次落点、`socket.sendItems(items, target)` 与后台 `send(items, target)` 都把 target 一路带到 WS 报文里。
+## V267 — 顶栏功能按钮可右键隐藏：当前配置 / 所有配置
+
+- **右键菜单**：右上角每个功能按钮现在右键就弹出小菜单（`src/components/TopBar/WindowControlMenu.tsx` + `.css`），三个动作：在当前配置隐藏 / 在所有配置隐藏 / 打开显示设置。定位沿用顶栏三个下拉面板那套「视口 CSS 像素 → 顶栏布局像素」的换算（`.topbar` 里 `left/top` 是布局像素，`.app-main-layer` 带 zoom），UI 缩放到 0.8 或 1.2 时菜单仍贴着鼠标、不跑偏；菜单先量自身宽高再收进窗口（edge 6）。键盘 ↑↓ / Home / End 轮转，Esc 关闭，点外面关闭；右键另一个按钮时由对方直接开新菜单（不先关再开，省一次闪）。按钮 `title` 从「拖动可调整位置」改成「拖动调整位置，右键隐藏」——不写出来没人会发现这个入口。
+- **当前配置 vs 所有配置**：`display.windowControlHidden` 本来就是每份配置各存一份（IndexedDB 里每份 AppConfig 自带 display），所以「当前配置」= 直接 `updateDisplay` + 立刻把当前配置存档写一遍（`saveConfigProfileConfig(activeId, exportConfig())`，否则切走再切回来会回弹）；「所有配置」= 后者 + `hideWindowControlInOtherConfigProfiles()`（`src/lib/windowControlVisibility.ts`）遍历 `listConfigProfiles()`，逐份「读整份 AppConfig → 只改 `display.windowControlHidden` → 写回」，其它键一个都不碰。单份读/写失败只记 failed 继续下一份，结束后按实际写进去几份给提示（`N 个配置写入失败` 而不是假装全成功）。
+- **不让最后一件按钮也被藏掉**：`canHideWindowControl()` 要求可见按钮数 > 1 才允许隐藏。只剩一个时右键直接提示「顶栏至少要留一个按钮，不然就没入口打开设置了」，不弹菜单 —— 否则设置齿轮和唯一入口一起消失，只能手改配置文件才救得回来。
+- **设置页同步**：「设置 → 界面 → 右上角功能按钮」下面那句说明补上右键入口，并把两个作用域的区别写清楚。
+- 涉及文件：`src/components/TopBar/TopBar.tsx`、`src/components/TopBar/WindowControlMenu.tsx`、`src/components/TopBar/WindowControlMenu.css`、`src/lib/windowControlVisibility.ts`、`src/lib/__tests__/windowControlVisibility.test.ts`、`src/components/Settings/DisplaySettings.tsx`。版本号四处同步到 0.1.267。
+
+## V266 — 性能与代码效率：卡片墙惰性绘制、自动保存只认配置切片、写页面轮询退避
+
+- **卡片墙跳过视口外的绘制**：`src/components/ContentArea/ItemCard.css` 的 `.item-card` 加 `content-visibility: auto` + `contain-intrinsic-size: auto var(--item-card-width,98px) auto var(--item-card-min-height,102px)`。整目录一次渲染几十上百张卡（图标 + 两行标签 + 徽章 + 彩色框），可视区外那些以前照样参与绘制；现在浏览器在卡片接近视口前只保留占位盒，滚动条长度和布局位置不变（占位尺寸取自卡片自己那两个 CSS 变量，所以改图标尺寸/卡片宽度不会让占位对不上）。卡片本身就是 `position: relative`（`ItemCard.css:150`），绝对定位的徽章/多选框仍以它为包含块，绘制包含不会改变它们的位置。
+- **自动保存不再被纯界面操作唤醒**：`src/hooks/useAutoSave.ts` 的 `useAppStore.subscribe` 加了 `touchesPersistedConfig(state, prevState)` 守卫，只认 `exportConfig()` 那 19 个键的引用变化。以前选中/取消选中一个图标、进多选模式、点导航项都会重置 700ms 定时器，然后跑一次 `exportConfig()`（内含 `normalizeGroups()` 全量归一化）+ 整份配置 `JSON.stringify(…, null, 2)`，最后才被 `skipIfUnchanged` 判定「没变」丢掉 —— 一次白做的全量序列化。退出前的 `saveBeforePageExit` 仍然无条件保存，所以不会因此丢配置。
+- **写页面（HTML 目录）轮询退避**：`src/components/ContentArea/HtmlGallery/HtmlGallery.tsx` 原来固定 `setInterval(…, 2000)`，每次 `check()` 要过一遍 IPC + `read_dir` + 逐项 stat，页面挂在屏幕上不动也照跑。改成自调度的 `setTimeout`：连续 15 次（约 30 秒）没发现目录变化就退到 10 秒一次；目录真变了、或者 `focus` / `visibilitychange` / 用户手动刷新（都走 `checkSignatureRef.current()`）立刻回到 2 秒并补一次检查。「复制进去自己长出来」的体感保留 —— 刚复制完那半分钟就是 2 秒一档。
+- **没做的部分（有意）**：拼音表（`src/lib/pinyinSyllables.ts`，84KB）拆包只在 gzip 后才有意义、收益不确定；列表虚拟化要动 dnd-kit 的 rect 计算与框选，风险远大于 `content-visibility` 已经拿到的收益；Rust 侧 44 个同步命令多数只是读注册表/配置，改 `async` 的收益小于回归风险。
+- 涉及文件：`src/components/ContentArea/ItemCard.css`、`src/hooks/useAutoSave.ts`、`src/components/ContentArea/HtmlGallery/HtmlGallery.tsx`。版本号四处同步到 0.1.266。
+
+## V265 — Link Drop 引导卡：一键打开扩展文件夹 + 写入/移除「强制安装」策略
+
+- **打开文件夹**：新增 `link_drop_extension_open_folder`，直接 `explorer.exe <已解压目录>` 弹到资源管理器；目录还没铺过就先铺一份。以前用户得自己按路径一层层点进 `AppData\LocalLow\com.yue.launcher\link-drop-extension`，「加载已解压的扩展程序」那个对话框里找路径很别扭。
+- **强制安装（写注册表）**：新增 `link_drop_extension_policy_status` / `_apply` / `_remove` 三条命令，往 Chrome 企业策略 `ExtensionInstallForcelist` 写一条 `<扩展id>;<更新地址>`。用户级（`HKCU\Software\Policies\Google\Chrome\ExtensionInstallForcelist`）**不需要管理员**就一定写得进去；机器级（`HKLM\...`）顺手也试一次，低完整性进程写不进时把 `reg add` 的原始报错带回前端，卡片里红字显示「机器级没写成」，不影响用户级。值名自动找没被占用的槽位（1–200），已经写过就复用原来那个，不会越写越多条。
+- **实测结论（本轮真跑过，不是推测）**：以管理员身份把 `9 = mofhfl…;https://yue-link-drop.pages.dev/updates.xml` 写进 HKLM，再用全新 `--user-data-dir` 起 Chrome 157 → `[check] extDirExists=False`；`--enable-logging --v=1` 的日志里只有本机原有的 3 条商店条目在发 `clients2.google.com/service/update2/crx` 请求，**我们那条连一次请求都没有**（被策略层直接丢掉，连 `chrome://policy` 的 `[BLOCKED]` 都只是它的外在表现）。→ 所以接口返回 `takesEffect`：只有当更新地址前缀是 `https://clients2.google.com`（即扩展上了商店）才为 `true`，卡片据此显示绿色「已生效」或黄色「已写入 · 未生效」，绝不让按钮假装成功。
+- **卡片长这样**：三步引导下面加一条分隔线 + 一个小节「强制安装（写注册表）」，右上角徽章显示 `未写入` / `已写入 · 未生效` / `已生效`，下面一句话结论 + 实际写进去的那串值（可整段选中）+ 两个按钮「写入策略｜重新写入」「移除策略」。移除是幂等的，两级键都会清。四个按钮改成 2×2 网格（不再 3+1 折行），机器级写入失败的提示从裸文字改成浅红底框，深色底下才看得清。
+- 涉及文件：`src-tauri/src/extension_install.rs`（`link_drop_extension_open_folder`、`reg_values` / `find_entry` / `free_slot` / `reg_write` / `reg_delete`、`PolicyStatus`、三条策略命令）、`src-tauri/src/lib.rs`（四条命令注册）、`src/lib/linkDrop.ts`（`extensionOpenFolder` / `policyStatus` / `policyApply` / `policyRemove` + `LinkDropPolicyStatus`）、`src/components/LinkDrop/LinkDropPanel.tsx`（打开文件夹按钮、策略小节、两个 handler）、`src/components/LinkDrop/LinkDropPanel.css`（`.link-drop-policy*`）。版本号四处同步到 0.1.265。
+
+## V264 — 设置页「右上角功能按钮」的预览变成顶栏的镜子：开关一动就收放
+
+- **以前那块预览是写死的**：9 个字符（`⌕ ⇅ ▤ A-Z ＋ ⚙ 📌 － ×`）摆在一行，下面 13 个开关怎么点它都不动。而顶栏实际有 **13 个**真实按钮、还能拖动排序 —— 预览既少数了 4 个，也从不反映「关掉」这件事，等于一张图。
+- **现在是实时镜像**：新增 `src/components/Settings/WindowControlPreview.tsx`，按 `windowControlOrder`（顶栏同一份顺序）渲染 13 个 lucide 图标，形状（圆 / 方 / 横条 / 四宫格）、大小、间距继续由 `--window-control-size` / `--window-control-gap` 驱动 —— 滑杆一动预览也跟着变。顶栏拖动排序后，设置页这边同样复现。
+- **动画是「挤过来」而不是「瞬间重排」**：关掉的按钮**不卸载**，只把 `data-visible` 置 `false`，CSS 把宽 / 高 / `margin-right` 一起收到 0 并淡出缩到 0.3（`260ms cubic-bezier(.22,1,.36,1)`）；旁边的按钮平滑补位，看起来就是被挤过去。间距特意用 `margin-right` 而不是容器 `gap` —— `gap` 不会随 0 宽元素消失，会在中间留下一个个空洞。
+- **顺序规则抽成共用实现**：新增 `src/lib/windowControls.ts`，`resolveWindowControlOrder(order)` 逐字搬自 `TopBar.tsx` 原来的 `normalizeControlOrder`（去重、丢掉未知 id、缺失按钮插在「默认顺序里它前面最近的那个已存在按钮」之后），`WINDOW_CONTROL_ENTRIES` 把 13 个按钮的文案收在一处。顶栏、设置页的开关列表、实时预览现在读同一份，不会再各说各话。
+- **四宫格宽度写死成 3 格**：`pad` 形状下容器 `max-width = 3 × (size + gap) + 2 × inset + 2px`，一行稳定 3 个；收起按钮后剩下的自动补位，换行位置不跳。
+- 测试：`src/lib/__tests__/windowControls.test.ts` 10 条（默认补全、拖动顺序、未知/重复 id、不改进参、返回新数组）；`src/components/Settings/__tests__/windowControlPreview.test.ts` 7 条（13 个按钮齐全、关掉的仍在 DOM 且 `data-visible="false"`、全部关掉时也保留 13 个、标题带「（已关闭）」、跟随存储顺序、形状/尺寸/间距透传）。
+- 涉及文件：新增 `src/lib/windowControls.ts`、`src/components/Settings/WindowControlPreview.tsx`、两份测试；改 `src/components/Settings/DisplaySettings.tsx`（静态预览 → 组件，开关列表读 `WINDOW_CONTROL_ENTRIES`）、`src/components/Settings/Settings.css`（`.window-control-preview` 整块重写）、`src/components/TopBar/TopBar.tsx`（改用 `resolveWindowControlOrder`）。版本号四处同步到 0.1.264，`package-lock.json` 顺带补齐落后的 0.1.261。
+
+## V263 — Link Drop 面板里的「扩展没连上」引导：把扩展铺到本地 + 一键打开扩展页
+
+- **为什么不是「一键装」**：上一轮实测把 Chrome 的策略路线走死了。往 `HKLM\Software\Policies\Google\Chrome\ExtensionInstallForcelist` 写 `<扩展id>;https://yue-link-drop.pages.dev/updates.xml` 后，`chrome://policy` 里这条显示成 **`[BLOCKED]`**，警告原文是「系统检测到，此计算机不是由企业管理，因此政策只能自动安装 Chrome 应用商店中的扩展程序」。也就是说：**自托管 crx 在这台机器上永远不会被策略装上**，跟 HTTPS、Content-Type 都没关系。外置扩展注册表（`HKCU\...\Chrome\Extensions`）和 `--load-extension` 两条老路同样失效（Chrome 137+ 已封）。所以启动器改成「把该点的三下省成两下」，不再假装能静默装。
+- **扩展直接编进 exe**：`src-tauri/build.rs` 把 `src-tauri/link-drop-extension/`（18 个文件，v0.2.1，无 `update_url`）生成成 `include_bytes!` 表编进二进制——**便携版把 exe 单独搬到别处也还能把扩展铺出来**，不依赖旁边的 resources 目录。运行时写到 `%USERPROFILE%\AppData\LocalLow\com.yue.launcher\link-drop-extension`（Low IL 下也能写；目录不可写时依次退到 app local data、temp）。扩展升版后启动器会自己覆盖，`needsRefresh` 控制是否要重铺。
+- **面板引导卡**：收件箱里一个扩展都没连上（`clients === 0`）时，工具栏下面出现一张卡：为什么不能真一键 → 三步（打开扩展页 / 开开发者模式 / 加载已解压的扩展程序）→ 要选的那个文件夹路径（可整段选中）→ 三个按钮「打开扩展页」「复制路径」「重新铺一份」。扩展一连上、卡片自己消失，不用手动关。
+- **新增三条命令**：`link_drop_extension_status`（返回 id / 更新地址 / 本地路径 / 包内版本 / Chrome 是否装了 / 被策略挡的原因）、`link_drop_extension_prepare`（铺文件，返回路径+版本+文件数）、`link_drop_extension_open_page`（直接起 `chrome.exe chrome://extensions`——shell 不认这个协议，必须显式传参）。Chrome 路径从 `App Paths\chrome.exe` 读，兜底 `C:\Program Files\Google\Chrome\Application\chrome.exe`。
+- 涉及文件：新增 `src-tauri/src/extension_install.rs`、`src/components/LinkDrop/LinkDropPanel.css`（`.link-drop-setup*`）；改 `src-tauri/src/lib.rs`（模块声明 + 三条命令注册）、`src-tauri/tauri.conf.json`（bundle resources）、`src/lib/linkDrop.ts`（三个 invoke 包装 + 类型）、`src/components/LinkDrop/LinkDropPanel.tsx`（状态 + 自动铺 + 引导卡）。版本号四处同步到 0.1.263。
+
+## V262 — Link Drop 收件端加固：关闭握手、端口可覆盖、落盘可写优先
+
+- **关闭连接不再被判成异常**：扩展（或任何客户端）发 CLOSE 时，服务端以前写完 close 帧立刻断 TCP，客户端拿到的关闭码是 `1006 abnormal`（Chrome 会当成掉线，扩展便触发一次多余的重连）。现在写完 close 帧后把读超时压到 200ms、最多再等 600ms 读到客户端 FIN 才断开，原始 TCP 客户端实测：`+322ms sending CLOSE(1000)` → `+323ms FRAME opcode=0x8` → `+325ms EOF`，`hadError=false`。
+- **端口可用 `YUE_LINK_DROP_PORT` 覆盖**：默认仍是 8790。以前 8790 被另一份实例（比如正在用的便携版）占住时，服务端 `bind` 失败就放弃监听，联调时探针会打到「另一个进程」上却看不出来。现在测试可以指到 18790；顺带也让「主程序 + 便携版同时开」时能手动错开端口。
+- **落盘改成「可写优先」**：启动器有时会把自己降到 Low IL 运行，此时 `%APPDATA%` 里的 `link-drop.json` **读得到、写不进**（`拒绝访问 os error 5`）。原来选落点只看「文件是否存在」，于是每次启动都读到旧数据、每次保存又落到 LocalLow，看起来就像「收件箱老是空的 / 新条目丢了」。现在 `resolve_store_path` 先用 `path_is_writable()` 探一次写权限：已有且可写 > 第一个可写 > 第一个候选，保存时仍然逐个候选兜底。
+- 涉及文件：`src-tauri/src/link_hub.rs`（`configured_port` / `path_is_writable` / `resolve_store_path` / close 分支），版本号四处同步到 0.1.262。
+## V261 — 修好成组大框「右边没有边」：右边界被 overflow 裁掉
+
+- v259 把子目录并成一个大框之后，框的右边界会**越过侧栏可视右缘 1px**，1.5px 的描边被 `overflow` 裁掉，右边看上去就是「没有边」，填充和发光还顶到了最边上。
+- 原因是几何本身对不齐：`.sidebar-tabs` 的 `padding-right` 只有 2px，而成组框外扩 `pad = 3`。条目本来就顶在 padding box 右缘（`offsetLeft + offsetWidth` = `clientWidth - 2`），再外扩 3 就变成 `clientWidth + 1` —— 量出来容器 `clientWidth = 201`、条目右缘 199、框右边界 202，正好多 1px。左边因为 `clampInside` 已经夹到 0，右/下当初按「溢出属于滚动内容」故意没夹，单列并框之后这个不对齐就藏不住了。
+- 修法：`src/lib/colorFrames.ts` 新增 `clampClusterSegmentsToWidth(segments, maxRight)`，只收紧右边界（`width = min(left + width, maxRight) - left`），不动 `left/top/height` —— 竖向溢出仍然归滚动内容，不夹。`src/components/ColorClusterFrames.tsx` 在并框之后调用它，传入容器的 `clientWidth`；**真的能横向滚动的容器不夹**（`scrollWidth > clientWidth + 1` 时原样保留），免得框和元素错位。
+- 顺带覆盖到内容区项目卡片与 HTML 画廊：它们用同一个组件，末列贴边时同样的 1px 裁边一并修好，不用各改一遍。
+- 测试：`src/lib/__tests__/colorFrames.test.ts` 加 5 条（裁掉溢出、够宽时不动、只改右边、无效上限原样返回、不改入参）。
+- 版本号六处同步到 0.1.261；`package-lock.json` 顺带补齐落后的 0.1.259。
+
+---
+
+## V260 — 接入「Yue Link Drop」收件箱：浏览器标签页 / 书签一键落到启动器
+
+- 启动器现在自己起一个**本地 WebSocket 服务**（`ws://127.0.0.1:8790`，纯标准库实现，没有新增任何 crate）。Chrome 扩展「Yue Link Drop」握手后把当前标签页或整组书签推进来，启动器这边落成一张收件箱列表：favicon + 标题 + 域名 + 「标签页 / 书签」来源徽标 + 路径（如「书签栏 / 设计」）+ 接收时间。
+- **顶栏新增 Inbox 图标**（在「文件中转站」右边），有未读时右上角挂一个 8px 圆点；和搜索 / 中转站 / 图片预览一样可以在「设置 → 显示 → 顶栏按钮」里排序、隐藏（`WindowControlId` 加 `linkDrop`，旧存档自动补位，不用迁移）。
+- 收件箱面板从右侧滑出（`min(420px, 86vw)`，Esc 关闭，reduce-motion 下不动画）：状态行三态显示「监听 8790 · 扩展已连接」/「等扩展连入」/ 端口被占的具体错误；工具栏有「全部已读」「清空」；每行 hover 出现「打开 / 复制 / 删除」，点打开直接走既有的 `launch_item`（跟中转站、图片预览同一套浏览器选择逻辑）。
+- **协议**（扩展侧字段一一对应）：`link-drop.hello` → 回 `link-drop.hello.ok {server:'yue-launcher',version,port}`；`link-drop.items {id, items:[{url,title,favicon,sourceType,bookmarkPath,capturedAt}]}` → 合并后回 `link-drop.ack {id,accepted}`，扩展靠这个 ack 决定能不能把队列删掉；`link-drop.ping` → `pong`。未知字段（`version`/`sentAt`）直接忽略。
+- 去重按 **url**：重复发同一批不会把列表撑成两份，只会刷新标题 / favicon / 来源并把该条重新标成未读。最多存 500 条，超了丢最老的。
+- 落盘走**候选链**：`%APPDATA%\com.yue.launcher\link-drop.json` → `%USERPROFILE%\AppData\LocalLow\com.yue.launcher\link-drop.json` → exe 同目录 → `%LOCALAPPDATA%\YueLauncher\` → `%TEMP%`，逐个试到能写为止。
+- 为什么需要这条链：启动器按设计以 **Low IL** 运行（`[integrity] startup level=Low`），写 Roaming 直接被拒（`os error 5`，实测复现），LocalLow 才是低完整性进程的合法写入区，所以实际落在 LocalLow。启动时先找「已存在文件」的候选（`resolve_store_path`），重启后接着上次数据，不会因为落点变化清空。写盘仍是「先 `.tmp` 再 rename」，rename 失败退化为直接写。
+- 闭合帧按协议回一个 close 再断开（以前直接断 TCP，客户端会看到 1006）。
+- 端口被占用**不影响启动**：服务每 5 秒重试绑定，错误只写进面板状态行。读超时 / 读到半帧就当连接已坏、直接断开让扩展重连，不在错位的帧边界上继续读。
+- 改动点：新增 `src-tauri/src/link_hub.rs`（自实现 sha1 + base64 算 `Sec-WebSocket-Accept`，含握手、掩码解析、126/127 扩展长度、分片合并）、`src/lib/linkDrop.ts`、`src/components/LinkDrop/LinkDrop.tsx` / `LinkDropPanel.tsx` / `LinkDropPanel.css`；改 `src-tauri/src/lib.rs:11,426,508-512`、`src/components/DeferredPanels.tsx`、`src/hooks/useOverlayRouter.ts`、`src/App.tsx`、`src/components/TopBar/TopBar.tsx`、`src/types.ts:16`、`src/stores/appStore/defaults.ts`、`src/components/Settings/DisplaySettings.tsx`。
+- 测试：`cargo test link_hub` 3 条（sha1 已知向量、握手 accept 已知向量、真 TcpStream 端到端：握手 → hello → 发两条 → ack → 重发去重 → 落盘 → 已读/删除/清空）；`npm run typecheck` 通过。
+- 版本号四处同步到 0.1.260。
+
+---
+
+## V259 — 子目录的成组框改成「一个大框框住整组」
+
+- 左侧子目录列表默认是 **1 列**，每一项自己占一行；成组框按 `offsetTop` 逐行拆段的画法在这种布局里等于**每个子目录各圈一圈**，紧贴在它自己的彩色框外面，看上去就是「每个都套了两层发光框」。现在同一列里纵向叠着的框段会并成一个覆盖整组的大框（`mergeColumnClusterSegments`），三个同色子目录 = 三个各自 1 层的彩色框 + 外面 1 个大框。
+- 规则按「左边界与宽度一致 = 同一列」判断，所以网格布局不受影响：2 列里一行两项、下一行一项的组宽度不同，仍然按行拆段；整行跨满的组（比如 2×2 全占）会并成一个框，本来就更像一块。
+- 同一处修复顺带覆盖内容区项目卡片与 HTML 画廊：单列网格里同色卡片也不再一人一圈。v189 给「配置文件」列表单独写的那份「一组只画一个矩形」现在是通用能力（那份独立实现保留，不改行为）。
+- 改动点：`src/lib/colorFrames.ts`（`ColorClusterSegmentRect` / `mergeColumnClusterSegments`）、`src/components/ColorClusterFrames.tsx`（量完段后并框）；新增 6 条单测。
+- 版本号六处同步到 0.1.259。
+
+---
+
+## V258 — 把链接源修复与角标配色一起发出去
+
+- 本次是**合并发版**：V256（跨配置链接不再误报「已过期的链接源」）和 V257（「链接」角标跟随底色 + 橙字）之前只改了源码、没出过产物，0.1.258 把它们一起打包。
+- 构建前校验 `scripts/verify-source-fixes.mjs:173` 的规则放宽：原来要求字面 `useAppStore.setState({ groups: result.groups })`，现在链接同步写回 store 的变量名是 `nextGroups`（要先合并 sourceLabel 快照），规则改成「`applyLinkSources` 之后必须把 groups 写回 store」，语义不变。
+- 版本号六处同步到 0.1.258（顺带补齐 package-lock.json / Cargo.lock 落后的 0.1.256）。
+
+---
+
+## V257 — 链接父目录角标改成「跟随底色 + 橙色字」
+
+- 顶栏组标签右上角的「链接」小角标不再是一块高对比实心色（粉/白块），底色改成**跟它所属的那枚组标签完全一致**：普通态、自定义色、选中态、Shift 多选态都自动跟随，标签换色角标跟着换。
+- 「链接」两个字改成**橙色**（`--link-badge-color`，默认 #ff8a3d），并去掉原来那圈 `box-shadow: 0 0 0 1.5px var(--panel)` 描边 —— 那圈描边正是把角标从标签上"切"出来、看起来像贴纸的原因。
+- 删掉"选中时变白底、文字转 accent"的两条覆盖规则，选中态也不再有第二个色块。
+- 改动点：`src/components/TopBar/TopBar.css:113-141`。
+
+---
+
+## V256 — 跨配置链接不再被误报「已过期的链接源」
+
+- 右键菜单里「链接自：」以前对**跨配置**链接一律显示「AI › 已过期的链接源」。原因是源在另一个配置档案里，界面线程拿不到它的实时名字（读 IndexedDB 是异步的），旧代码只在**当前配置**的分组里找，找不到就下「已过期」的结论 —— 这是误报，链接其实一直是好的。
+- 现在跨配置链接会显示真实来源：**「源配置 › 父目录 › 子目录」**，例如「AI › 工作 › 工具」。显示名来自 `link.sourceLabel` 快照，建立 / 更换链接源时写入。
+- 老链接没有快照也不用重连：同步引擎拿到目标配置的分组后，会顺手把路径写回（`refreshLinkSourceLabels`），源改名后快照也跟着更新，名字没变则不换引用、不写盘。
+- 「过期」现在只在**真的**过期时说：同配置链接的源父目录被删 → 「已过期的链接源」；源子目录被删 → 「工作 › （源子目录已不存在）」；有快照但父目录没了 → 「工作 › 工具（源已不存在）」；跨配置又没有任何快照 → 只写「AI › 链接源」，不再乱下结论。
+- 单测：`describeLinkSource` 6 条 + `refreshLinkSourceLabels` 6 条 + 持久化 1 条，全量 79 文件 / 592 条绿。
+
+---
+
+## V255 — 便签可以选择文字改颜色，插入分界线贴边不再失联
+
+- 便签里**选中一段文字 → 右键 → 文字颜色**，9 个预设色（红/橙/黄/绿/青/蓝/紫/粉/灰）加一个「清除颜色」；不选文字直接右键，给**光标所在那一整行**上色。
+- 颜色按目录存在 localStorage（yue-note-colors-v1），重启还在；在文字前面打字、粘贴、自动补国旗插旗子、删字，彩色区间会跟着**自动平移和裁短**，删光了就自动丢掉，不会串色。
+- 渲染用的是叠在 textarea 下层的一层彩色副本（.notes-text-stack / .notes-color-layer），字距、行高、换行、滚动位置跟原 textarea 逐像素对齐；光标、选区、输入法、撤销都还是原生 textarea 的行为，没有换成 contenteditable。
+- **「插入分界线」修好了**：二级菜单原来是嵌在菜单项里用 position: fixed，遇到毛玻璃主题（祖先带 backdrop-filter）包含块被换掉、坐标二次偏移，表现就是「点了没反应 / 菜单飞出去」。现在改成独立 createPortal 挂到 body，位置交给纯函数 computeSubmenuPlacement 算：右边放不下就向左翻，底部放不下就上翻并压 max-height 自带滚动。
+- 新增 src/lib/noteTextColors.ts（颜色区间归一化 / 覆盖式上色 / 编辑平移 / 切段渲染）、src/lib/noteSubmenuPlacement.ts（二级菜单定位）、src/lib/__tests__/noteTextColors.test.ts 15 条单测；全量 79 文件 / 579 条绿。
+
+---
+
+## V254 — 项目卡片也能 Shift / Ctrl 多选，文本框回车换行
+
+- 内容区的项目卡片现在跟父目录 / 子目录用同一套选法：**Ctrl 点**追加或取消一张，**Shift 点**从上次点的那张连选到这张，连按 Shift 是以同一个起点重新量范围（跟资源管理器一致，不会越加越多）。
+- 连选按**你当前看到的顺序**算，搜索过滤后的顺序也算数；换了目录或改了搜索词、旧起点不在列表里时，Shift 自动退化成只选这一张。
+- 普通点击照旧启动项目，只是顺手记住这一张作为起点，卡片不会因此变蓝。
+- 右键落在多选集合里保持整组不动，落在范围外才收敛到这一张。
+- 文本框（双击改字时）**按回车终于能换行了**：卡片外挂着排序用的键盘传感器，它把 Enter / 空格当成「开始拖动这张卡」并吞掉了默认行为；现在编辑中的按键不再往上冒泡，Enter 是换行、Ctrl+Enter 才是保存、Esc 取消。
+- 新增状态 `itemSelectionAnchor` / `itemViewOrder` 与三个动作（`selectItemRange` / `setItemSelectionAnchor` / `setItemViewOrder`），区间算法与目录多选共用 `src/lib/navSelection.ts` 的 `rangeIds`；内容区把显示顺序同步进 store，卡片组件的 memo 比较一行没动。
+- 新增 `src/stores/appStore/__tests__/itemMultiSelect.test.ts` 10 条单测（78 文件 / 564 条全绿），版本同步到 0.1.254。
+
+---
+
+## V253 — 父目录和子目录都支持 Shift / Ctrl 多选
+
+- 顶栏的父目录、侧栏的子目录现在都吃资源管理器那套选法：普通点照旧切过去，**Ctrl 点**追加或取消一项，**Shift 点**从上次点的那一项连选到这一项。
+- 多选项画成第二档高亮（描边 + 淡底），当前显示的那一项还是原来的实心样式，两者一眼分得清；有自定义颜色的目录 / 父目录多选时用它自己的颜色，不会变成统一的强调色。
+- 侧栏标题「子目录 N 列」后面会补一个「已选 N」，只在选了不止一个的时候出现。
+- 右键点在多选范围内就保持整组不动，点在范围外才换成点的那一项 —— 跟资源管理器一致。
+- 多选只是「选中集合」，当前显示的内容仍然是一个父目录 + 一个子目录，所以内容区渲染、搜索跳转、新建目录这些行为一个字节都没变；那些程序性切换（搜索定位、新建后激活等）会把多选自动收回单项。
+- 删掉被选中的子目录 / 父目录时集合自动收敛，不留死 id；Ctrl 把最后一项也取消时至少留一项，导航不会出现「没有当前目录」。
+- Shift 连选的起点恒是「上一次非 Shift 点的那项」，跟资源管理器一样：连按 Shift 点会以同一个起点重新量范围，而不是越加越多。
+- 新增 `src/lib/navSelection.ts`（anchor 编码 / 区间切取 / Ctrl 切换三个纯函数）与 `src/stores/appStore/__tests__/navMultiSelect.test.ts` 13 条单测（77 文件 / 554 条全绿），版本同步到 0.1.253。
+
+---
+
+## V252 — 便签里敲 +86 自动出国旗
+
+- 便签正文里敲完一个国际区号（`+86` / `+852` / `+1` …），区号前面自动补上对应国家/地区的国旗：`+86` → `🇨🇳+86`。号码本身一个字符都没动，区号仍然是能复制、能照着拨的那串。
+- 区号有歧义时先等一等：`+1` 同时也是 `+1868`（特立尼达）这类 4 位区号的前缀，敲到空格/标点，或敲到不再歧义的那一位才补旗，不会先给你一面错的旗。
+- 已经带旗的号码不会重复补；只有「刚敲下一个字符」才触发，粘贴整段文本不会被动改内容。
+- 老便签想一次性补齐：便签右键 →「给号码加国旗」，正文里所有 `+区号` 一把补完（已带旗的跳过，不认的号段原样留着）。
+- 「设置 → 便签 → 编辑器显示」多一个「输入国际区号时自动加国旗」开关，默认开；关掉之后敲区号回到原样。
+- 区号表覆盖 230+ 个国家/地区，含 +852 香港、+853 澳门、+886 台湾，以及北美 `+1` 下的 4 位区号（`+1868` 特立尼达、`+1876` 牙买加等）。
+- Windows 自带字体没有国旗字形（🇨🇳 会退化成「CN」两个字母），所以自带一份只含区域指示符的 Noto Color Emoji 子集（`src/assets/fonts/flags.woff2`，1.9 MB），用 `unicode-range: U+1F1E6-1F1FF` 只接管国旗，别的字符仍然走原来的 Inter / 微软雅黑。
+- 新增 `src/lib/phoneFlag.ts` 与 12 条单测（76 文件 / 541 条全绿），同步项目版本与 npm / Cargo 锁文件版本至 0.1.252。
+
+---
+
+## V251 — 链接小字可以关了
+
+- 「设置 → 导航 → 子目录侧栏显示」新增「链接父目录显示小字」开关，默认开；关掉之后顶栏的链接父目录标签跟普通组长得一模一样，不挂角标。
+- 默认值对老配置按「开」处理 —— 升级后 V250 那个小字不会突然消失，想要干净界面的自己去关。
+- 同步项目版本与 npm / Cargo 锁文件版本至 0.1.251。
+
+---
+
+## V250 — 链接父目录在顶栏挂上「链接」小字
+
+- 顶栏的组标签里，凡是「链接父目录」（整个父目录从别的配置镜像过来的那种），右上角多一枚淡蓝小胶囊，写着「链接」，一眼分得出哪些组的内容其实来自别处。
+- 小字用主题强调色，激活时反过来（白底彩字），压在标签边缘外侧，不占标签宽度，也不影响名字超长时的省略。
+- 普通组标签一个像素都不动；拖动排序、双击改名、右键菜单、拖入高亮这些行为保持原样。
+- 同步项目版本与 npm / Cargo 锁文件版本至 0.1.250。
+
+---
+
+## V249 — 添加图片的默认目录改成设置项
+
+- 「设置 → 图片预览 → 添加图片」新增一块：默认目录可以直接填，也可以点「选择文件夹」从磁盘挑，旁边有「恢复默认」（回到 `E:\Pictures\Yue`）。
+- 内容区右键「添加图片」和图片浏览器里的「添加图片」都读这个设置；目录填错、盘没挂上、或者干脆清空，对话框就退回系统默认位置，不会停在一个打不开的路径上。
+- 老配置里没有这个字段，按 `E:\Pictures\Yue` 处理 —— 和 V248 行为一致，升级后位置不会突然变。
+- 同步项目版本与 npm / Cargo 锁文件版本至 0.1.249。
+
+---
+
+## V248 — 选图片默认从 E:\Pictures\Yue 打开
+
+- 内容区右键「添加图片」和图片浏览器里的「添加图片」按钮，文件对话框现在默认定位到 `E:\Pictures\Yue`，不再从文档目录或上次停留的位置找起。
+- 目录不存在时（换机器、盘没挂上、文件夹改名）不传 `defaultPath`，退回系统默认位置 —— 塞一个死路径会让人对着一个打不开的对话框发呆。
+- 同步项目版本与 npm / Cargo 锁文件版本至 0.1.248。
+
+---
+
+## V247 — 文本框粘贴时保住 Word / 网页 / Excel 的特殊字体
+
+- 从 Word、浏览器、Excel 粘贴进文本框时，字体不再被抹平：写在 `<style>` 类规则里的字体（Word 的 `.MsoNormal`、网页的 `.c1`、Excel 的 `td.xl65`）会先内联到对应元素，再随内容一起带进来。
+- 字体名里的 CSS 转义会解码（`\5B8B\4F53` → 宋体），Excel / WPS 的竖排别名 `@宋体` 会在解析前去掉 `@`——不去的话浏览器会把整条 `font-family` 直接丢掉。
+- 未知标签（`section`、`mark`、`nobr` 等）带着字体样式时，改用 `span` 承接，不再连同样式一起丢。
+- 样式复制统一走白名单 + 危险值过滤：`font` 简写、字号、颜色、加粗、斜体、字距、行高、缩进、对齐、阴影等照抄；`url()`、`expression()`、`javascript:`、`var()` 一律拒绝。
+- 同步项目版本与 npm / Cargo 锁文件版本至 0.1.247。
+
+---
+
+## V246 — 侧栏与内容区的右键菜单彻底分开
+
+- 侧栏空白处右键只剩目录结构相关：新建子目录（子菜单里含链接子目录…）、子目录列数、完整子目录名称。
+- 内容区空白处右键只管项目与视图：粘贴项目、链接父目录…、添加文件/文件夹/图片/文本框/EXE/网址/系统功能、图标大小、查看方式、排序方式、统一-图标大小/查看方式/排序方式、刷新本页图标。
+- 两处条目零交叉：侧栏不再冒出「添加 EXE」「图标大小」这类内容区操作，内容区也不再冒出「新建子目录」「子目录列数」这类侧栏设置。
+- 在设置里隐藏某条菜单项时，只影响它所属的那一侧。
+- 同步项目版本与 npm / Cargo 锁文件版本至 0.1.246。
+
+---
+
+## V245 — 文本框默认是空的
+
+- 新建文本框不再预填「双击编辑文本」：正文默认为空，标题回落到「文本框」。
+- 去掉空文本框卡片里的灰色占位提示，正文清空后卡片内部保持完全空白，不再出现这行字。
+- 读旧配置时，只留着一句旧占位字、又没有富文本的文本框按空文本框处理，名字同步回落到「文本框」；用户自己写过的正文一律不动。
+- 同步项目版本与 npm / Cargo 锁文件版本至 0.1.245。
+
+---
+
+## V244 — 拖动 HTML 卡片时保留其他卡片画面
+
+- 移除排序期间主动隐藏其他 HTML 卡片预览的样式，拖动、换位和取消时继续显示实时页面。
+- 复用未变化的预览组件，减少排序状态切换、调整其他卡片尺寸时的 React 重渲染；保留预览懒加载、缩放尺寸冻结、逐帧节流和拖动期间暂停成组框绘制。
+- 同步项目版本与 npm / Cargo 锁文件版本至 0.1.244。
+
+---
+
+## V243 — HTML 卡片可删除、名字双击即改、拖动更顺
+
+- 右键卡片新增「删除页面（送回收站）」：只删根目录里的 .html / .htm，走回收站可恢复；删完顺手清掉这张卡留下的改名、颜色、隐藏和尺寸配置。
+- 双击卡片标题就地改名（回车保存、Esc 取消、点到别处也算保存），不用再开对话框；单击启动模式下点标题会等双击判定结束再打开，双击进入改名不会误开页面。
+- 拖动换位 / 拖边框调大小时不再逐帧重建预览：缩放用 requestAnimationFrame 节流，拖动中冻结预览尺寸与缩放（只有外框变），拖动期间不渲染同色成组框、并暂时隐藏非拖动卡片的预览。
+
+---
+
+## V242 — 预设颜色按相近色系排列
+
+- 共享色板按灰色、红橙、黄绿、青蓝、紫粉顺序排列，相近颜色在两列菜单中靠在一起。
+- 默认色单独占一行，保留全部 21 种颜色和原有色值；父目录、子目录、项目及 HTML 卡片同步调整。
+
+---
+
+## V241 — 背景色预设扩充至 21 种
+
+- 父目录、子目录、项目和 HTML 卡片的背景色从 7 种扩充至 21 种，新增朱红、酒红、金橙、柠黄、青柠、森林、湖青、碧蓝、宝蓝、靛蓝、淡紫、樱粉、蜜桃和银灰。
+- 四处菜单共用预设色板，以两列显示更多颜色；保留默认色、自定义颜色和窗口边界适配。
+
+---
+
+## V240 — 修复同色项目发光框偶发消失
+
+- 修复卡片首次挂载或切换目录时，同色发光框未建立测量监听、持续不显示的问题。
+- 卡片替换、位置变化和拖动结束后重新测量，保持发光框与项目对齐。
+- 同步修复侧栏和配置列表同类的首次挂载问题。
+
+---
+
+## V239 — HTML 项目卡片支持拖动换位
+
+- 拖动 HTML 卡片标题或预览区域即可调整顺序，松手后自动保存，重新扫描和重启后继续保留。
+- 搜索或隐藏部分卡片时只调整可见卡片的顺序，新增页面追加在后；链接 HTML 目录保留自己的排列。
+- 边缘拖动继续调整卡片大小，换位时不会打开页面或拖动整个窗口。
+
+---
+
+## V238 — 链接特殊子目录与子目录栏菜单调整
+
+- 链接子目录可选「全部」、便签、开始菜单、映射文件夹和 HTML 目录；保留对应的展示类型、路径和显示设置，支持换源及配置重新载入。
+- 链接「全部」展示源父目录的项目，避免聚合目标父目录；继续排除链接与镜像作为来源，避免循环。
+- 子目录栏空白处右键不再显示「链接父目录」，顶部父目录栏与内容区的原有入口保留。
+
+---
+
+## V237 — 文本框保留粘贴格式
+
+- 文本框保存粘贴内容中的加粗、斜体、字号、颜色、段落、列表、链接和表格，失焦保存及重新打开后继续保留。
+- 卡片双击编辑与右键编辑使用同一套富文本编辑方式；旧纯文本框仍可直接编辑，Esc 取消恢复原内容与格式。
+- 过滤粘贴及导入格式中的脚本、事件、外部资源和危险链接，演示模式继续只显示遮罩文字。
+
+---
+
+## V236 — 颜色框整组拖动时其他项目实时补位
+
+- 抓住颜色框边缘移动整组项目时，其他项目会实时让位、补上原位置，预览顺序与松手后的顺序一致。
+- 插入位置按拖动前的卡片布局判断，支持卡片间隙、跨行和单列；拖动成员挡住鼠标时仍可识别目标。
+- 松手确认排序，按 Esc、取消拖动或离开网格松手恢复原顺序，预览过程不写入项目配置。
+
+---
+
+## V235 — 预览重开取字、复制内容提醒与混排细字复核
+
+- 修复同一图片关闭后再打开不重建文字层的问题；每次预览会重新准备 OCR，旧预览的异步结果不能写入新预览或清掉新任务的识别状态。
+- Quicker 的「动作返回值」「剪贴板取回」两种复制方式均在预览层显示实际复制文字，提醒保留换行与空格；复制回退不会被旧选区覆盖。
+- 保留顶部标题双击后拖动窗口的限定范围，图片、按钮及状态栏继续禁止移动窗口；本地取字继续使用 PP-OCRv6 Medium。
+- 对重叠检测框中的混合字号，依据图像前景拆出小字，并用同一高精度模型在两档扩边下复核；消除不同检测结果对同一字符的重复，保留原行内真实重复字。
+- 对字符间实际存在、上下隔离的细竖线恢复规范化分隔符；贯穿行外的界面线条不进入文字，已有 `I` 或分隔符的字符框不重复补字。
+- 保留实际模型输出，不做词语特例替换或全局简繁转换；截断文字、图标等仍需人工核对，代码检查不代替 OCR 文字验收。
+
+---
+
+## V234（最新）— 全局搜索的「全配置」「便签正文」开关记住上次状态
+
+- 全局搜索（Ctrl+K）输入框右上角那两个开关不再是「面板一开就归零」的一次性筛选：关掉面板再打开、切走再切回、甚至重启程序，都保持你上次留下的状态。
+- 「全配置」保持开着时，面板一打开就**静默**把其它配置的条目读回来（沿用 2 分钟缓存），不会重复弹提示；确实只有一个配置时仍然自动关掉并落盘 —— 免得对着一个点了也没变化的开关发呆。
+- 「便签正文」从面板内部状态改成受控开关（状态由 `GlobalSearch` 持有），重置逻辑里只剩输入框，两个筛选不再被开合清掉。
+- 状态存在 localStorage 的 `yue-launcher-global-search-scope-v1`（新增 `src/lib/globalSearchScope.ts`）：只存两个布尔值，脏数据、被手改、存储被禁用一律读成「两个都关」，不影响搜索结果与索引缓存。
+- 在面板里定位到别的配置（需要切换当前配置）后，如果「全配置」还开着，会重读一次条目池，不再继续用切换前的旧数据。
+- 新增 `src/lib/__tests__/globalSearchScope.test.ts` 5 条（默认值、读写往返、坏 JSON、非布尔归一化、存储不可用）。
+
+## V233 — Quicker 取字支持「剪贴板取回」，现成的识字动作能直接用
+
+- 设置 → 取字引擎 → Quicker 里新增「结果怎么取回」：`剪贴板取回` / `动作返回值`。
+- **剪贴板取回**：预览里双击图片后，程序先把这张图放进系统剪贴板，再调用你填的 Quicker 动作；动作跑完，把它复制到剪贴板里的文字读回来并复制好。动作库里现成的识字动作（从剪贴板取图、结果复制到剪贴板那种）不必改造就能用。
+- **动作返回值**：沿用 V232 的做法 —— 动作把识别文本作为返回值带回，需要自己搭一个「接图片路径 → 识字 → 设为返回值」的包装动作。
+- Rust 侧抽出 `post_action`，新增 `quicker_action` 命令（只要求动作 ok，不解析文本）；前端新增 `src/lib/clipboardImage.ts`（写图片进剪贴板、读回文本，格式不被接受时自动转 PNG 重试）。
+- 两种模式都保留「失败自动回落本地 PP-OCRv6」。
+
+## V232 — 取字引擎可选 Quicker 识字服务，失败自动回退本地
+
+- 设置 → 图片预览 → 「取字引擎」不再是一行写死的说明，可以选：**PP-OCRv6 Medium（本地）** 或 **Quicker 识字服务**。默认仍是本地，行为不变。
+- Quicker 这一档要填四项：HTTP 端口（默认 668）、是否安全连接（默认开，地址走 `127-0-0-1.lan.quicker.cc`）、访问令牌、动作 ID。旁边有「测试连接」—— 故意发一个空正文，`400` 说明服务通了且令牌有效，`401 / 404` 会把该去哪儿改直接写出来；不会动剪贴板、也不会真跑一次识字。
+- 调用链新增 `src-tauri/src/quicker_ocr.rs`（命令 `quicker_ocr` / `quicker_ocr_probe`）：走 reqwest 直连本机 Quicker，绕开 WebView 跨域；正文只带文档认识的字段，超过 32KB 直接拒绝；**成败只看回包里的 `ok`**（HTTP 200 也可能是失败），超时、令牌、端口、正文过大各有对应提示。
+- 预览层取字时如果选了 Quicker：识别结果**直接复制到剪贴板**并提示行数；连不上、动作没配好、超时 —— 一律自动落回本地 PP-OCRv6，不让你空手而归。
+- 诚实的局限：Quicker 回的是纯文本、没有字符坐标，所以这一档**没有逐字热区**，不能像本地引擎那样拖选单个字。要逐字选就把引擎切回本地。
+- 自动取字的 effect 加了「这张图已经试过」的闸（`ocrTriedRef`），避免 Quicker 那一档不写文字层时反复重跑。
+- 配置项落进 `ImageBrowserSettings`（`ocrEngine` + `quickerOcr`），旧配置读盘时自动补默认值；配 `src/lib/__tests__/quickerOcr.test.ts` 14 条（配置夹取、地址拼装、请求正文、`ok:false` 判定、错误翻译）。
+
+## V231 — 框选松手就定，单击一次直接落一个框
+
+- **拖出来松手就定**（Quicker 截图 OCR 那种手感）：以前按下只定左上角，松手后框还跟着鼠标飘，得再点一下才落定。现在按住拖出一块、松开就定格，接着就能拖整块平移、拖边角改大小。
+- **单击一次也有框**：在框选状态里只点一下不拖，直接在点击处落一个默认大小的框 —— 尺寸沿用上次那个框（改过就按改过的来），没有就用画布的三分之一；框心就是点的位置，贴边时整体往里推，不会有一半跑到画外。落完立刻可拖动/改边角，双击才写缩略图。
+- 拿掉了「鼠标不按住也跟着走」的老逻辑：框只跟着按下去的那只手，误触不会再改掉已经框好的区域。
+- 手势函数放进 `src/lib/imageViewerGesture.ts`：`frameAround(center, size)`（以点击点为心、夹在画内）、`defaultFrameSize(saved?)`（沿用上次尺寸或 1/3），配 4 条单测：居中落框、角上往内推、尺寸夹在 5%…100%、默认尺寸来源。
+- 状态栏提示同步改写：「按住拖出框，松手即定 · 只点不拖 = 放一个默认大小的框 · 双击设为缩略图 · Esc 取消」。
+
+## V230 — 双击确认就收工，再点框选是改位置，取消不改缩略图
+
+- **双击确认后立刻退出框选状态**：以前双击完会停在「只看框内」，工具栏挂着「退出框选」得手点一下才回整图（图2 里那一步）。现在双击 = 写缩略图 + 收回框 + 回整张图 + 按钮回到「框选」，一步到位。
+- **再点「框选」变成改位置**：如果这个项目已经有缩略图框，按钮会直接把**整图 + 已保存的那个框**摆出来，进入「调整位置」状态 —— 框内按住能整块拖走，拖边、拖角能改大小；不再从头画一个新的把旧的盖掉。
+- **取消就是取消**：调整中按 Esc 或再点一次按钮，框回到磁盘上那份的位置（还没存过框就直接收起），项目数据一个字节都不动，缩略图仍是原来那块。状态栏和按钮 title 都写清了这一点。
+- 想临时看一眼框内效果仍然可以：**Shift + 双击**进只看框内，Esc 退出；普通双击一律是「保存缩略图」。
+- 手势计算抽到 `src/lib/imageViewerGesture.ts` 的纯函数里（`moveFrameRect` / `rectFromCrop` / `cropFromRect`，归一化坐标统一留 4 位小数），配 `src/lib/__tests__/imageViewerCropMove.test.ts` 8 条：贴边夹取、尺寸不变、NaN 不毁框、来回换算不掉精、越界框夹回图内。
+
+## V229 — 放大预览里框一块，那个项目的卡片缩略图就固定显示这一块
+
+- 图片卡片在**放大预览里框选**（点「框选」→ 拖出一块 → 双击确认）之后，这一块会写进项目数据（`item.imageCrop`，归一化 0..1 的 `{x,y,width,height}`），主界面那张卡的缩略图从此只画这一块，并按「刚好铺满卡片」放大 —— 这就是之前只靠 `cover` 撞出来的观感，现在变成可保存、可还原的一等设置。
+- 缩略图布局算在 `layoutImageCrop()`（`src/lib/imageCard.ts`）里：先把框选那块等比放大到盖住卡片（cover 语义，绝不拉伸），再把框的中心对齐到卡片中心；卡片盒子用 `ResizeObserver` 实测，所以拖动手柄改大改小时裁切范围会跟着重算，不会跑偏。
+- 框选只写**打开预览的那个项目**（预览入口新增 `itemId`），← / → 翻到同目录别的图片不会误改别人的缩略图；脏数据（NaN、零宽、越界）在 `clampImageCropRect()` 里被清洗掉，缩略图直接回到整张图，不会画出空白卡片。
+- 右键菜单新增「**缩略图还原为整张图**」：清掉 `imageCrop` 就回到原来的铺法（卡片的宽高 `imageSize` 和缩放 `imageZoom` 都不动，互不干扰）。
+- 顺手把四处版本号统一到 **0.1.229**；新增 `src/lib/__tests__/imageCardCrop.test.ts`（11 条）钉住矩形清洗与四个象限的像素布局。
+
+---
+
+## V228 — 新增演示模式：文字框与便签正文只显示前 3 位
+
+- 「设置 → 界面」新增**演示模式**开关（设置搜索里可直接开关，快速设置里也有入口）。打开后，**文字框卡片正文**和**便签正文**在显示层只保留前 3 位，后面用 `…` 代替，投屏、录屏、截图时不再整段露出来。
+- 遮罩只发生在渲染层：`item.textBox.text` 和 `directory.note` 的真实内容一个字节都不动，关掉开关立刻恢复全文。取前 3 位之前先把换行、制表符、连续空格压成一个空格，避免前 3 位全是空白导致屏幕上什么都看不到；按码点切，不会把 emoji 切成半个字符。
+- 演示模式下**文字框不能双击改字**（双击给出提示，需要改字先关掉演示模式），避免把「前 3 位…」当成正文存回去；卡片提示文案同步改成「正文只显示前 3 位」。单击复制正文的行为不变。
+- 演示模式下**便签变只读**：行号与「行号开/关」按钮隐藏，右上角状态位显示「演示模式 · 正文已隐藏」，输入、跳行、插入分隔线全部不落盘。
+- 顺手把 `package.json` 的版本号补齐，四处版本号（`package.json` / `tauri.conf.json` / `Cargo.toml` / `README.md` 首行）统一到 **0.1.228**。
+
+---
+
+## V227 — 抓住成组框的边，就能把整组同色项目一起搬走
+
+- 内容区「同色相邻成组框」的四条边现在是可以抓的把手：按住任意一条边拖动，框和框里的所有项目一起位移，松手后整组作为一个块落到目标卡片的前面或后面，组内顺序保持不变。
+- 拖动时显示与框同色的插入指示条，落在哪一侧一眼可见；`Esc` 或松手在空白处即取消，项目回到原位。
+- 卡片排成单列（窗口很窄）时按上下判断插入位置，多列时按左右判断。
+- 只在「自定义排序 + 没有搜索词 + 普通子目录 + 非多选」时把手才生效 —— 其他情况下顺序本来就不由拖动决定，避免拖了没反应。
+- 把手只占描边外侧那一条窄边，不侵入卡片内容：卡片自己的点击、双击启动、单卡拖动排序全部照旧。
+
+---
+
+## V226 — 右上角全局搜索新增「全配置」开关，一次搜遍所有配置的项目
+
+- 全局搜索输入框右上角、结果数量右侧新增「全配置」按钮开关：打开后把**其他所有配置**里的父目录、子目录、便签和项目一起并入搜索结果，与当前配置的结果按同一套模糊 / 拼音 / 首字母规则排序。
+- 跨配置命中的结果行显示该配置名的小标签（带该配置的颜色），一眼能看出这条项目来自哪个配置；本配置自己的结果保持原样、不加标签。
+- 执行行为：项目按默认动作直接启动，不需要先切配置；需要「定位到项目」或跳到父目录 / 子目录 / 便签时，自动先把当前配置存盘、切到项目所属配置再定位，并给出切换提示。
+- 设置 / 命令 / 主题 / 字体属于全局项，跨配置时不会重复出现；「便签正文」开关与「全配置」可以叠加使用。
+- 配置数据按需从 IndexedDB 读取并缓存 2 分钟，打开开关不再每次都重读全部配置；读取失败时在结果区给出原因，不影响当前配置的正常搜索。
+- 图片预览标题与顶部空白区域支持双击后按住拖动窗口；图片、工具按钮和状态栏继续禁止移动窗口。
+- 图片文字每次复制后，在预览层内显示实际复制内容，保留换行、空格；提示不会被图片浮层遮挡。
+- 图片取字统一升级为本地 PP-OCRv6 Medium 检测与识别，随程序内置配套模型和字符表，旧系统/PP-OCRv3 设置自动迁移；高精度推理失败时直接提示原因，不回退到旧引擎。
+- 高精度模型支持按行宽度推理与逐字字框，图片只在本机处理，首次加载与大图识别需要较长时间。
+
+---
+
+## V224（最新）— OCR 中文分词空格与细字裁切修正（验收中）
+
+- 系统 OCR 仅在原文词块精确对齐、同基线且紧邻时去除中文词间自动空格，保留英文、数字和实际宽间距。
+- 内置 PP-OCR 改为按面积与周长等距扩展检测框，避免长行只横向扩框、上下笔画被切断。
+- 本轮准确度验收尚未完成，源码测试通过不代表整图识别完全正确；验收前不替换日常便捷版。
+
+---
+
+## V223（最新）— 图片选字高亮按行对齐，支持 Ctrl+C 复制
+
+- 移除固定字号的透明文字选区，改用 OCR 字框按行绘制蓝色高亮；同行上下边缘一致，普通字间距连成一条，相交片段不会重复着色。
+- 各行使用自己的实际字高，并在相邻行字框重叠处划分边界，适配标题、小字、图片缩放与不同 DPI。
+- `Ctrl+C` 复制选中文字，保留空格、标点和跨行换行；`Ctrl+A` 全选图片文字。预览期间主界面的项目复制、全选快捷键让行；无选区时保留剪贴板内容。
+
+---
+
+## V222（最新）— 修复竖图预览的选字横向错位
+
+- 修正图片高度限制中的百分比，让图片布局盒子与实际显示的像素保持一致；竖图不再因 `object-fit` 两侧留白，把 OCR 字框横向拉宽到空白处。
+- 文字层、框选与鼠标命中继续共用图片画布坐标，缩放和平移时保持对齐。
+
+---
+
+## V221（最新）— 托盘右键菜单最上方显示当前版本
+
+- 托盘图标右键菜单的第一行现在固定显示当前版本（如 `Yue launcher v0.1.221`），灰色不可点击，只作版本标识。
+- 版本号取自构建时的 `tauri.conf.json`（与 `package.json`、`Cargo.toml`、README 首行保持一致），升级版本后自动跟着变，不需要单独维护文案。
+- 版本行下方加了一条分隔线，「显示主窗口 / 隐藏到托盘 / 重启 / 退出」的位置和行为完全不变。
+- `scripts/verify-source-fixes.mjs` 增加对应断言，防止以后重构托盘菜单时把这行版本标识丢掉。
+
+---
+
+## V220（最新）— 每次启动的底部提醒显示版本号
+
+- 每次打开应用时，底部启动提醒统一以当前版本号开头，格式为 `v0.1.220 · 提醒内容`；相同版本再次启动也会显示。
+- 保留权限异常提醒的原文和显示时长，版本号与权限信息合并在同一条提醒里，避免启动提示互相覆盖。
+- 版本号继续读取构建时的 `package.json`，以后升级自动更新显示内容。
+
+---
+
+## V219（最新）— 预览快捷键不再抢改界面缩放
+
+- 图片预览打开期间，`Ctrl + +/-/0` 交给预览层处理，不再被全局界面缩放快捷键抢走。
+- 即使键盘事件目标落在 `body`，也能根据当前预览浮层状态正确让行。
+
+---
+
+## V218（最新）— 双击放大图片后锁定界面
+
+- 图片预览浮层整体阻断外层窗口拖动；双击放大后点击或拖动图片不会再带着移动 Yue Launcher 窗口。
+- 保留图片预览内部的缩放、取字、框选和 `Alt+拖动平移` 行为。
+
+---
+
+## V217（最新）— 双击图片后的缩放手势适配
+
+- 图片双击进入预览后，触控板捏合或 `Ctrl + 滚轮` 缩放手势交给图片预览处理，不再被全局界面缩放抢走。
+- 保留主界面的 `Ctrl + 滚轮` 界面缩放行为；图片卡片与图片预览各自只缩放当前图片内容。
+
+---
+
+## V216（最新）— 文本框单击复制、双击改字
+
+- 文本框卡片的行为定死了：**单击复制正文**（复制的是整段文字，不是卡片名称），**双击直接改字**，和「左键启动方式」「单击/双击动作」这些设置彻底解耦 —— 以前全局选「单击启动」时，点一下是进编辑，现在点一下就是拿到这段字。
+- 单击复制会等满一个系统双击窗口再执行，所以双击不会「先复制一次、再跳进编辑」；双击的第一下也不会漏出一次复制。
+- 文本框空着的时候单击不会静默：提示「文本框里还没有字：双击写成字之后就能单击复制」。
+- 文本框卡片的光标改成复制手型（`cursor: copy`），进编辑后仍是文字光标；卡片提示、右键「添加文本框」与设置里的说明同步改成「单击复制正文、双击改字」。
+- 拖动排序不受影响：指针挪出点击容差或按住到长按时间才算拖拽，原地单击只会复制。
+
+---
+
 ## V215（最新）— 图标框支持拖入文件当图标
 
 - 「编辑快捷项目」里的「图标」框支持把文件直接拖进来：图片（png/jpg/webp/gif/svg/ico/bmp…）拖进去即成为该项目的图标来源，exe/lnk/dll 拖进去则取它的程序图标。

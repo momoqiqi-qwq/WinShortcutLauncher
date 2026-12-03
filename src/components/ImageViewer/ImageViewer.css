@@ -1,0 +1,425 @@
+/* v199: 图片放大预览层。
+   全屏覆盖、固定暗底 —— 看图的时候四周越安静越好，所以这里不跟主题面板走，
+   只在按钮和选区块上借用 --accent。 */
+
+.image-viewer {
+  position: fixed;
+  inset: 0;
+  z-index: 9500;
+  display: flex;
+  flex-direction: column;
+  color: #f2f3f5;
+  background: rgba(10, 11, 13, .88);
+  backdrop-filter: blur(18px) saturate(120%);
+  user-select: none;
+  animation: image-viewer-enter 180ms cubic-bezier(.2, .9, .24, 1) backwards;
+}
+
+@keyframes image-viewer-enter {
+  from { opacity: 0; transform: scale(.994); }
+  to { opacity: 1; transform: none; }
+}
+
+.app-shell.reduce-motion .image-viewer {
+  animation: none;
+}
+
+.image-viewer__backdrop {
+  position: absolute;
+  inset: 0;
+}
+
+/* ------------------------------------------------------------------ 工具栏 */
+
+.image-viewer__bar {
+  position: relative;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 10px 14px 10px 18px;
+  border-bottom: 1px solid rgba(255, 255, 255, .08);
+  background: linear-gradient(180deg, rgba(18, 19, 22, .92), rgba(18, 19, 22, .62));
+  backdrop-filter: blur(14px);
+}
+
+.image-viewer__title {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+  cursor: move;
+}
+
+.image-viewer__notice {
+  position: absolute;
+  z-index: 5;
+  top: 68px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+  width: max-content;
+  max-width: min(640px, calc(100% - 48px));
+  padding: 14px 16px;
+  border: 1px solid rgba(126, 162, 255, .4);
+  border-radius: 10px;
+  background: rgba(30, 34, 44, .98);
+  box-shadow: 0 8px 30px rgba(0, 0, 0, .35);
+  font-size: 13px;
+  line-height: 1.6;
+  color: #f2f3f5;
+}
+
+.image-viewer__notice-text {
+  max-height: min(260px, calc(100vh - 180px));
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.image-viewer__notice button {
+  flex: none;
+  display: grid;
+  place-items: center;
+  padding: 3px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.image-viewer__name {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: .01em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.image-viewer__counter {
+  flex: none;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: rgba(242, 243, 245, .5);
+}
+
+.image-viewer__actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+.image-viewer__divider {
+  width: 1px;
+  height: 18px;
+  margin: 0 6px;
+  background: rgba(255, 255, 255, .12);
+}
+
+.image-viewer__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 32px;
+  min-width: 32px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background .14s ease, border-color .14s ease, opacity .14s ease;
+}
+
+.image-viewer__btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, .09);
+}
+
+.image-viewer__btn:active:not(:disabled) {
+  background: rgba(255, 255, 255, .14);
+}
+
+.image-viewer__btn:disabled {
+  opacity: .34;
+  cursor: default;
+}
+
+.image-viewer__btn--label {
+  padding: 0 10px;
+  border-color: rgba(255, 255, 255, .1);
+}
+
+.image-viewer__btn--label.is-active {
+  border-color: color-mix(in srgb, var(--accent, #7ea2ff) 62%, transparent);
+  background: color-mix(in srgb, var(--accent, #7ea2ff) 22%, transparent);
+}
+
+.image-viewer__zoom {
+  min-width: 52px;
+  height: 32px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.image-viewer__zoom:hover {
+  background: rgba(255, 255, 255, .09);
+}
+
+.image-viewer__spin {
+  animation: image-viewer-spin 900ms linear infinite;
+}
+
+@keyframes image-viewer-spin {
+  to { transform: rotate(360deg); }
+}
+
+/* -------------------------------------------------------------------- 舞台 */
+
+.image-viewer__stage {
+  position: relative;
+  z-index: 1;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  padding: 18px;
+  /* v203：光标跟着「现在按下拖动会发生什么」走。
+     1× 时整张图都在视野里，拖动什么也不会发生 —— 这时候就该是普通箭头，
+     不能像上一版那样永远是抓手，让人以为图被锁在拖拽模式里。 */
+  cursor: default;
+  touch-action: none;
+}
+
+.image-viewer__stage.cursor-grab {
+  cursor: grab;
+}
+
+.image-viewer__stage.cursor-grabbing {
+  cursor: grabbing;
+}
+
+.image-viewer__stage.cursor-select {
+  cursor: crosshair;
+}
+
+.image-viewer__stage.cursor-frame-resize,
+.image-viewer__stage.cursor-frame-resize .image-viewer__frame.handle-n,
+.image-viewer__stage.cursor-frame-resize .image-viewer__frame.handle-s {
+  cursor: ns-resize;
+}
+
+.image-viewer__stage.cursor-frame-resize .image-viewer__frame.handle-e,
+.image-viewer__stage.cursor-frame-resize .image-viewer__frame.handle-w {
+  cursor: ew-resize;
+}
+
+.image-viewer__stage.cursor-frame-resize .image-viewer__frame.handle-ne,
+.image-viewer__stage.cursor-frame-resize .image-viewer__frame.handle-sw {
+  cursor: nesw-resize;
+}
+
+.image-viewer__stage.cursor-frame-resize .image-viewer__frame.handle-nw,
+.image-viewer__stage.cursor-frame-resize .image-viewer__frame.handle-se {
+  cursor: nwse-resize;
+}
+
+/* 画布必须「紧贴图片」：文字热区和框选坐标都是按这个盒子的百分比算的。
+   所以用 inline-flex 让尺寸跟着 <img> 收缩，不能让它撑满舞台。 */
+.image-viewer__canvas {
+  position: relative;
+  display: inline-flex;
+  width: fit-content;
+  height: fit-content;
+  min-width: 0;
+  min-height: 0;
+  max-width: 100%;
+  max-height: 100%;
+  line-height: 0;
+  transform-origin: center center;
+  will-change: transform;
+}
+
+.image-viewer__img {
+  display: block;
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  /* 高度上限必须直接参与图片固有比例计算；自动高度父级里的百分比会让盒子
+     比实际图像更宽，object-fit 留出的空白会把 OCR 横坐标拉偏。 */
+  max-height: calc(100vh - 132px);
+  object-fit: contain;
+  user-select: none;
+  -webkit-user-drag: none;
+  box-shadow: 0 22px 60px rgba(0, 0, 0, .5);
+  border-radius: 4px;
+}
+
+.image-viewer__fallback {
+  display: grid;
+  place-items: center;
+  min-width: 320px;
+  min-height: 200px;
+  border: 1px dashed rgba(255, 255, 255, .2);
+  border-radius: 10px;
+  color: rgba(242, 243, 245, .6);
+  font-size: 13px;
+}
+
+/* ---------------------------------------------------------------- 文字覆盖层 */
+
+.image-viewer__text-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.image-viewer__word {
+  position: absolute;
+  border-radius: 2px;
+  background: transparent;
+  pointer-events: auto;
+  /* 热区上就是「能选字」的意思：I 形光标比十字更能说明能选字。 */
+  cursor: text;
+}
+
+/* v205：选中的高亮。一行一条、跨行断开，所以这里只管铺底色，不画文字。 */
+.image-viewer__highlight {
+  position: absolute;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--accent, #7ea2ff) 42%, transparent);
+  pointer-events: none;
+}
+
+/* ------------------------------------------------------------ 框选（v204） */
+
+/* 等用户拖框时给舞台一圈虚线提示：不然点完按钮画面毫无变化，看不出来已经进了框选模式。 */
+.image-viewer__stage.is-framing::after {
+  content: '';
+  position: absolute;
+  inset: 8px;
+  border: 1px dashed color-mix(in srgb, var(--accent, #7ea2ff) 42%, transparent);
+  border-radius: 10px;
+  pointer-events: none;
+}
+
+/* 正在拖的那块：亮框 + 框外压暗。
+   9999px 的阴影足够盖住任何尺寸的舞台，多出来的部分由舞台的 overflow: hidden 裁掉。 */
+.image-viewer__frame {
+  position: absolute;
+  border: 1px solid color-mix(in srgb, var(--accent, #7ea2ff) 92%, transparent);
+  border-radius: 1px;
+  pointer-events: none;
+  box-shadow: 0 0 0 9999px rgba(6, 8, 12, .58);
+}
+
+/* 单击确认后框仍保留，可拖边/角调整；编辑态保持十字提示。 */
+.image-viewer__frame.is-editing {
+  border-style: solid;
+}
+
+/* 框选视图：画布被 clip-path 裁成框内那块并等比放大铺满，
+   于是「框外的阴影、圆角」在这里都不该再画出来。 */
+.image-viewer__canvas.is-focused .image-viewer__img {
+  box-shadow: none;
+  border-radius: 0;
+}
+
+/* -------------------------------------------------------------- 左右翻页按钮 */
+
+.image-viewer__nav {
+  position: absolute;
+  top: 50%;
+  z-index: 5;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin-top: -22px;
+  border: 1px solid rgba(255, 255, 255, .12);
+  border-radius: 50%;
+  background: rgba(24, 26, 30, .72);
+  color: #f2f3f5;
+  cursor: pointer;
+  pointer-events: auto;
+  backdrop-filter: blur(8px);
+  transition: background .16s ease, transform .16s ease;
+}
+
+.image-viewer__nav:hover {
+  background: rgba(44, 48, 56, .92);
+}
+
+.image-viewer__nav:active {
+  transform: scale(.94);
+}
+
+.image-viewer__nav.is-prev {
+  left: 16px;
+}
+
+.image-viewer__nav.is-next {
+  right: 16px;
+}
+
+/* ------------------------------------------------------------------ 状态栏 */
+
+.image-viewer__status {
+  position: relative;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 9px 18px 11px;
+  border-top: 1px solid rgba(255, 255, 255, .07);
+  background: linear-gradient(0deg, rgba(18, 19, 22, .92), rgba(18, 19, 22, .5));
+  font-size: 12px;
+  color: rgba(242, 243, 245, .62);
+}
+
+.image-viewer__status-error {
+  color: #ff9f9f;
+  word-break: break-all;
+}
+
+.image-viewer__count {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: color-mix(in srgb, var(--accent, #7ea2ff) 78%, #fff);
+  font-variant-numeric: tabular-nums;
+}
+
+.image-viewer__hint {
+  margin-left: auto;
+  color: rgba(242, 243, 245, .38);
+}
+
+.image-viewer__link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: 12px;
+  text-decoration: underline;
+  text-decoration-color: rgba(255, 255, 255, .35);
+  cursor: pointer;
+}
+
+.image-viewer__link:hover {
+  color: #fff;
+}

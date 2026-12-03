@@ -6,6 +6,19 @@ export interface ConfigProfileMeta {
   createdAt: number;
   updatedAt: number;
   sourceName?: string;
+  /**
+   * v187: 用户拖动排序后的显示序号（0 起）。旧记录没有这个字段时回落到 createdAt 顺序，
+   * 所以升级后第一次打开列表看到的顺序和以前完全一样。
+   */
+  order?: number;
+  /**
+   * v189: 配置行颜色（`#RGB` / `#RRGGBB` / `#RRGGBBAA`）。
+   *
+   * 存的是完整色值而不是色板 key，所以「自定义颜色」和预设色板完全等价；
+   * 相邻两行以上同色时列表里会自动圈成一个框（见 ConfigProfilesMenu）。
+   * 没设置就是跟随主题。
+   */
+  color?: string;
 }
 
 interface ConfigProfileRecord {
@@ -125,11 +138,68 @@ async function getConfigProfileMeta(id: string): Promise<ConfigProfileMeta | nul
   return record ?? null;
 }
 
+/**
+ * v187: 配置列表的显示顺序 —— 有 order 的按 order 排，没有 order 的（旧记录 / 刚新建的）
+ * 统一排到末尾，再按创建时间、名称兜底。保证「新建的配置总在最后一行」。
+ */
+export function sortProfilesByOrder(profiles: ConfigProfileMeta[]): ConfigProfileMeta[] {
+  const rank = (profile: ConfigProfileMeta) => {
+    const value = Number(profile.order);
+    return Number.isFinite(value) ? value : Number.MAX_SAFE_INTEGER;
+  };
+  return profiles.slice().sort((a, b) =>
+    rank(a) - rank(b)
+    || (a.createdAt ?? 0) - (b.createdAt ?? 0)
+    || String(a.name ?? '').localeCompare(String(b.name ?? ''), 'zh-CN'),
+  );
+}
+
+/**
+ * v187: 按拖动后的 id 顺序重排并重编号（0..n-1）。
+ *
+ * - orderedIds 里不存在 / 重复的 id 直接跳过；
+ * - orderedIds 没提到的配置（并发新建、别处导入）接在末尾，保持原有相对顺序；
+ * - order 本来就是期望值的记录原样返回，方便调用方判断有没有真正变化。
+ */
+export function applyProfileOrder(profiles: ConfigProfileMeta[], orderedIds: string[]): ConfigProfileMeta[] {
+  const byId = new Map(profiles.map((profile) => [profile.id, profile]));
+  const seen = new Set<string>();
+  const ordered: ConfigProfileMeta[] = [];
+  for (const id of orderedIds) {
+    if (seen.has(id)) continue;
+    const hit = byId.get(id);
+    if (!hit) continue;
+    seen.add(id);
+    ordered.push(hit);
+  }
+  for (const profile of profiles) {
+    if (!seen.has(profile.id)) ordered.push(profile);
+  }
+  return ordered.map((profile, index) => (profile.order === index ? profile : { ...profile, order: index }));
+}
+
+/** v187: 把拖动后的顺序写回 IndexedDB（只写 order，不动 updatedAt —— 排序不是内容变更）。 */
+export async function reorderConfigProfiles(orderedIds: string[]): Promise<ConfigProfileMeta[]> {
+  const rows = await listConfigProfiles();
+  if (rows.length < 2) return rows;
+  const next = applyProfileOrder(rows, orderedIds);
+  const db = await openDb();
+  const tx = db.transaction(META_STORE, 'readwrite');
+  const done = transactionDone(tx);
+  const store = tx.objectStore(META_STORE);
+  const before = new Map(rows.map((row) => [row.id, row.order]));
+  for (const row of next) {
+    if (before.get(row.id) !== row.order) store.put(row);
+  }
+  await done;
+  return next;
+}
+
 export async function listConfigProfiles(): Promise<ConfigProfileMeta[]> {
   const db = await openDb();
   const tx = db.transaction(META_STORE, 'readonly');
   const rows = await requestValue(tx.objectStore(META_STORE).getAll()) as ConfigProfileMeta[];
-  return rows.sort((a, b) => a.createdAt - b.createdAt || a.name.localeCompare(b.name, 'zh-CN'));
+  return sortProfilesByOrder(rows);
 }
 
 export async function getConfigProfileConfig(id: string): Promise<AppConfig | null> {
@@ -181,6 +251,27 @@ export async function renameConfigProfile(id: string, name: string): Promise<Con
   const tx = db.transaction(META_STORE, 'readwrite');
   const done = transactionDone(tx);
   const next = { ...existing, name: normalizeProfileName(name), updatedAt: Date.now() };
+  tx.objectStore(META_STORE).put(next);
+  await done;
+  return next;
+}
+
+/**
+ * v189: 给配置行上色 / 取消上色（`color` 传空就是恢复跟随主题）。
+ *
+ * 颜色只影响列表外观，不算内容变更，所以不动 `updatedAt` —— 否则光改个颜色就会被当成
+ * 「这个配置刚编辑过」。写失败直接抛错，由调用方回滚界面。
+ */
+export async function setConfigProfileColor(id: string, color?: string): Promise<ConfigProfileMeta> {
+  const existing = await getConfigProfileMeta(id);
+  if (!existing) throw new Error('配置不存在。');
+  const next: ConfigProfileMeta = { ...existing };
+  const trimmed = String(color ?? '').trim();
+  if (trimmed) next.color = trimmed;
+  else delete next.color;
+  const db = await openDb();
+  const tx = db.transaction(META_STORE, 'readwrite');
+  const done = transactionDone(tx);
   tx.objectStore(META_STORE).put(next);
   await done;
   return next;

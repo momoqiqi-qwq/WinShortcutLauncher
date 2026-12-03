@@ -3,7 +3,7 @@ import { useAppStore } from '../../stores/appStore';
 import { ParentGroupColorSettings } from './ParentGroupColorSettings';
 import { DirectoryItemColorSettings } from './DirectoryItemColorSettings';
 import { ParentGroupBrowserRoutingSettings } from './ParentGroupBrowserRoutingSettings';
-import { ChoiceCard, ToggleCard } from './SettingsPrimitives';
+import { ToggleCard } from './SettingsPrimitives';
 
 export function NavigationSettingsSection() {
   const experience = useAppStore((state) => state.experience);
@@ -62,23 +62,16 @@ export function NavigationSettingsSection() {
         <ToggleCard label="显示项目数量" hint="普通目录显示项目数，便签显示文本行数，“全部”显示普通目录项目总数。" checked={experience.showDirectoryItemCount} onChange={(showDirectoryItemCount) => updateExperience({ showDirectoryItemCount })} />
         <ToggleCard
           label="区分特殊子目录"
-          hint="给「HTML 目录」「链接目录」加上各自的边框，和普通子目录一眼分开；关掉后所有子目录长得一样。"
+          hint="在子目录名称右上角显示 HTML、链接、映射、开始菜单、便签或全部的小字标记。"
           checked={experience.showSpecialDirectoryMarkers}
           onChange={(showSpecialDirectoryMarkers) => updateExperience({ showSpecialDirectoryMarkers })}
         />
-        {experience.showSpecialDirectoryMarkers && (
-          <ChoiceCard
-            label="区分形式"
-            hint="描边：HTML 实线、链接虚线；角标：右侧 HTML / LINK 小标签；强调条：左侧竖条（和开始菜单同一套）。"
-            value={experience.specialDirectoryStyle}
-            options={[
-              { value: 'outline', label: '描边' },
-              { value: 'ribbon', label: '角标' },
-              { value: 'bar', label: '强调条' },
-            ]}
-            onChange={(specialDirectoryStyle) => updateExperience({ specialDirectoryStyle })}
-          />
-        )}
+        <ToggleCard
+          label="链接父目录显示小字"
+          hint="在顶栏「链接父目录」的标签右上角显示「链接」小字，标明这组内容是从别的配置镜像来的。"
+          checked={experience.showLinkedGroupBadge}
+          onChange={(showLinkedGroupBadge) => updateExperience({ showLinkedGroupBadge })}
+        />
         <p className="settings-hint">当前激活的子目录会自动滚动到可见位置；新增后自动进入开启时也会自动定位。</p>
       </section>
 

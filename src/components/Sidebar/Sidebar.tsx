@@ -5,7 +5,7 @@ import { CSS } from '@dnd-kit/utilities';
 import { FolderPlus } from 'lucide-react';
 import { useAppStore } from '../../stores/appStore';
 import { byOrder } from '../../lib/sort';
-import { getDirectoryDisplayCount } from '../../lib/directoryExperience';
+import { getDirectoryKindLabel, getDirectoryDisplayCount } from '../../lib/directoryExperience';
 import { resolveColorFrameClusters, resolveColorFrameColors } from '../../lib/colorFrames';
 import { ColorClusterFrames } from '../ColorClusterFrames';
 import { useDirectoryCreator } from '../../hooks/useDirectoryCreator';
@@ -27,6 +27,11 @@ function EditableDirectory({
 }) {
   const activeDirectoryId = useAppStore((state) => state.activeDirectoryId);
   const setActiveDirectory = useAppStore((state) => state.setActiveDirectory);
+  const selectDirectory = useAppStore((state) => state.selectDirectory);
+  // v253: 只有「多选里的一员、但不是当前项」才画第二档高亮；选中集合长度 1 时和普通单选没区别。
+  const multiSelected = useAppStore(
+    (state) => state.selectedDirectoryIds.length > 1 && state.selectedDirectoryIds.includes(directory.id),
+  );
   const renameDirectory = useAppStore((state) => state.renameDirectory);
   const experience = useAppStore((state) => state.experience);
   const [editing, setEditing] = useState(false);
@@ -34,6 +39,7 @@ function EditableDirectory({
   const localRef = useRef<HTMLDivElement | null>(null);
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: directory.id, disabled: editing });
   const isActive = activeDirectoryId === directory.id;
+  const kindLabel = experience.showSpecialDirectoryMarkers ? getDirectoryKindLabel(directory) : null;
   const style = {
     transform: dragSessionActive ? CSS.Transform.toString(transform) : undefined,
     transition: dragSessionActive ? transition : undefined,
@@ -63,9 +69,15 @@ function EditableDirectory({
     <div
       ref={setCombinedRef}
       style={style}
-      className={`side-tab side-tab-${directory.kind ?? 'normal'} ${isActive ? 'active' : ''} ${isDragging ? 'dragging' : ''} ${frameColor ? 'has-custom-color' : ''}`}
+      className={`side-tab side-tab-${directory.kind ?? 'normal'} ${isActive ? 'active' : ''} ${multiSelected ? 'multi-selected' : ''} ${isDragging ? 'dragging' : ''} ${frameColor ? 'has-custom-color' : ''}`}
       data-directory-id={directory.id}
-      onClick={() => !editing && setActiveDirectory(directory.id)}
+      onClick={(event) => {
+        if (editing) return;
+        // v253: Shift 连选 / Ctrl 追加选，普通点还是切到这一项。
+        if (event.shiftKey) selectDirectory(directory.id, 'range');
+        else if (event.ctrlKey || event.metaKey) selectDirectory(directory.id, 'toggle');
+        else setActiveDirectory(directory.id);
+      }}
       onDoubleClick={(event) => {
         event.stopPropagation();
         setEditing(true);
@@ -73,7 +85,9 @@ function EditableDirectory({
       onContextMenu={(event) => {
         event.preventDefault();
         event.stopPropagation();
-        setActiveDirectory(directory.id);
+        // v253: 右键点在多选范围内就保持整组不动，点范围外才换成这一项（资源管理器口径）。
+        const selectedNow = useAppStore.getState().selectedDirectoryIds;
+        if (!selectedNow.includes(directory.id)) setActiveDirectory(directory.id);
         useAppStore.getState().clearSelection();
         onContextMenu(directory.id, event.clientX, event.clientY);
       }}
@@ -99,7 +113,10 @@ function EditableDirectory({
         />
       ) : (
         <>
-          <span className="side-tab-label">{directory.name}</span>
+          <div className="side-tab-name">
+            <span className="side-tab-label">{directory.name}</span>
+            {kindLabel && <sup className="side-tab-kind" aria-label={`类型：${kindLabel}`}>{kindLabel}</sup>}
+          </div>
           {experience.showDirectoryItemCount && <span className="side-tab-count">{count}</span>}
         </>
       )}
@@ -115,6 +132,8 @@ export function Sidebar({
   onContextMenuArea: (x: number, y: number) => void;
 }) {
   const activeGroup = useAppStore((state) => state.getActiveGroup());
+  // v253: 多选集合 —— 目录项高亮和头部「已选 N」都读它。
+  const selectedDirectoryIds = useAppStore((state) => state.selectedDirectoryIds);
   const reorderDirectories = useAppStore((state) => state.reorderDirectories);
   const globalDisplay = useAppStore((state) => state.display);
   const experience = useAppStore((state) => state.experience);
@@ -124,6 +143,11 @@ export function Sidebar({
   const htmlPagesByDirectory = useAppStore((state) => state.htmlPages);
   const createDirectory = useDirectoryCreator();
   const directories = useMemo(() => activeGroup?.directories.slice().sort(byOrder) ?? [], [activeGroup]);
+  // v253: 头部「已选 N」只数当前父目录里的，跨组残留的 id 不计。
+  const selectedDirectoryCount = useMemo(
+    () => directories.filter((directory) => selectedDirectoryIds.includes(directory.id)).length,
+    [directories, selectedDirectoryIds],
+  );
   const sidebarColumns = Math.max(1, Math.min(6, Math.round(activeGroup?.sidebarColumns ?? globalDisplay.sidebarColumns ?? 1)));
   const ids = useMemo(() => directories.map((dir) => dir.id), [directories]);
   // v148: 相邻组合 —— 左侧子目录按显示顺序分组，组内共用同一基色系。
@@ -249,7 +273,10 @@ export function Sidebar({
   return (
     <aside className="sidebar panel" onContextMenu={handleSidebarContext} onDoubleClick={handleSidebarDoubleClick}>
       <div className="sidebar-header">
-        <span className="sidebar-header-title">子目录 <small>{sidebarColumns} 列</small></span>
+        <span className="sidebar-header-title">
+          子目录 <small>{sidebarColumns} 列</small>
+          {selectedDirectoryCount > 1 && <small className="sidebar-selected-count">已选 {selectedDirectoryCount}</small>}
+        </span>
         <button className="icon-button" title="新增子目录" onClick={() => void createDirectory('normal', '新目录')}>
           <FolderPlus size={15} />
         </button>
@@ -265,7 +292,7 @@ export function Sidebar({
         <SortableContext items={ids} strategy={sidebarColumns > 1 ? rectSortingStrategy : verticalListSortingStrategy}>
           <div
             ref={tabsRef}
-            className={`sidebar-tabs ${globalDisplay.sidebarShowFullNames ? 'full-names' : ''} ${experience.showSpecialDirectoryMarkers ? `kind-style-${experience.specialDirectoryStyle}` : 'kind-style-off'}`}
+            className={`sidebar-tabs ${globalDisplay.sidebarShowFullNames ? 'full-names' : ''} ${experience.showSpecialDirectoryMarkers ? 'kind-style-superscript' : 'kind-style-off'}`}
             style={{ '--sidebar-columns': sidebarColumns } as CSSProperties}
           >
             {/* v166: 同色相邻子目录的成组框。绝对定位在网格里，不占格、不吃事件（拖动排序时淡出）。 */}

@@ -15,9 +15,12 @@ export function useOverlayRouter({ pauseAfterClose }: OverlayRouterOptions) {
   const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
   const [transferStationOpen, setTransferStationOpen] = useState(false);
   const [imageBrowserOpen, setImageBrowserOpen] = useState(false);
+  const [linkDropOpen, setLinkDropOpen] = useState(false);
 
   const transferStationActive = transferStationOpen && transferStationSettings.enabled !== false;
   const imageBrowserActive = imageBrowserOpen && imageBrowserSettings.enabled !== false;
+  // v260: 收件箱没有开关，安装了扩展想用就能打开。
+  const linkDropActive = linkDropOpen;
 
   useEffect(() => {
     if (!globalSearchSettings.enabled) setGlobalSearchOpen(false);
@@ -42,6 +45,8 @@ export function useOverlayRouter({ pauseAfterClose }: OverlayRouterOptions) {
     else showLauncherNotice('图片浏览器已在“设置 → 图片预览”中关闭');
   }, [imageBrowserSettings.enabled]);
 
+  const openLinkDrop = useCallback(() => setLinkDropOpen(true), []);
+
   const closeGlobalSearch = useCallback(() => {
     pauseAfterClose();
     setGlobalSearchOpen(false);
@@ -55,28 +60,35 @@ export function useOverlayRouter({ pauseAfterClose }: OverlayRouterOptions) {
     setImageBrowserOpen(false);
   }, [pauseAfterClose]);
 
+  const closeLinkDrop = useCallback(() => {
+    pauseAfterClose();
+    setLinkDropOpen(false);
+  }, [pauseAfterClose]);
+
   const closeTopOverlay = useCallback(() => {
     if (globalSearchOpen) setGlobalSearchOpen(false);
     else if (transferStationActive) setTransferStationOpen(false);
     else if (imageBrowserActive) setImageBrowserOpen(false);
+    else if (linkDropActive) setLinkDropOpen(false);
     else if (settingsOpen) setSettingsOpen(false);
     else return false;
     pauseAfterClose(900);
     return true;
-  }, [globalSearchOpen, transferStationActive, imageBrowserActive, settingsOpen, setSettingsOpen, pauseAfterClose]);
+  }, [globalSearchOpen, transferStationActive, imageBrowserActive, linkDropActive, settingsOpen, setSettingsOpen, pauseAfterClose]);
 
   const closeFloatingPanelsFromMainClick = useCallback((target: HTMLElement) => {
-    if (!globalSearchOpen && !transferStationActive && !imageBrowserActive && !settingsOpen) return false;
-    if (target.closest('.global-search-modal, .transfer-station-panel, .image-browser-panel, .floating-settings-panel, .modal-card, .menu-surface, .edit-dialog, input, textarea, select')) {
+    if (!globalSearchOpen && !transferStationActive && !imageBrowserActive && !linkDropActive && !settingsOpen) return false;
+    if (target.closest('.global-search-modal, .transfer-station-panel, .image-browser-panel, .link-drop-panel, .floating-settings-panel, .modal-card, .menu-surface, .edit-dialog, input, textarea, select')) {
       return false;
     }
     if (globalSearchOpen) setGlobalSearchOpen(false);
     if (transferStationActive) setTransferStationOpen(false);
     if (imageBrowserActive) setImageBrowserOpen(false);
+    if (linkDropActive) setLinkDropOpen(false);
     if (settingsOpen) setSettingsOpen(false);
     pauseAfterClose(900);
     return true;
-  }, [globalSearchOpen, transferStationActive, imageBrowserActive, settingsOpen, setSettingsOpen, pauseAfterClose]);
+  }, [globalSearchOpen, transferStationActive, imageBrowserActive, linkDropActive, settingsOpen, setSettingsOpen, pauseAfterClose]);
 
   return {
     globalSearchOpen,
@@ -84,12 +96,15 @@ export function useOverlayRouter({ pauseAfterClose }: OverlayRouterOptions) {
     imageBrowserActive,
     settingsOpen,
     setSettingsOpen,
+    linkDropActive,
     openGlobalSearch,
     openTransferStation,
     openImageBrowser,
+    openLinkDrop,
     closeGlobalSearch,
     closeTransferStation,
     closeImageBrowser,
+    closeLinkDrop,
     closeTopOverlay,
     closeFloatingPanelsFromMainClick,
   };

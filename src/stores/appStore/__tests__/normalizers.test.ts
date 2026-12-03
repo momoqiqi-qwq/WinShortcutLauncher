@@ -6,6 +6,12 @@ import { normalizeBehavior, normalizeDisplay, normalizeGroups, normalizeShortcut
 import { restorePersistedState } from '../persistence';
 
 describe('persisted shortcut data normalization', () => {
+  it('旧 OCR 配置和缺省值统一迁移为高精度引擎', () => {
+    for (const value of [undefined, 'system', 'builtin', 'high', 'broken']) {
+      expect(normalizeBehavior({ imageOcrEngine: value }).imageOcrEngine).toBe('high');
+    }
+  });
+
   it('replaces invalid group, directory and item arrays with safe defaults', () => {
     for (const value of [null, undefined, 'broken', 42, { legacy: true }]) {
       const groups = normalizeGroups(value);
@@ -41,6 +47,19 @@ describe('persisted shortcut data normalization', () => {
     expect(item.labelLines).toBeUndefined();
     expect(item.launchCount).toBe(0);
     expect(item.lastLaunchedAt).toBeUndefined();
+  });
+
+  it('infers text boxes and clamps their content and appearance', () => {
+    const item = normalizeShortcutItem({
+      name: '',
+      type: 'text',
+      textBox: { text: '第一行\n第二行', width: 99999, height: 10, fontSize: 999, align: 'bad' },
+    });
+
+    expect(item.type).toBe('text');
+    expect(item.name).toBe('第一行');
+    expect(item.textBox).toMatchObject({ width: 1200, height: 72, fontSize: 48, align: 'left' });
+    expect(item.textBox?.text).toBe('第一行\n第二行');
   });
 
   it('deduplicates damaged ids and remains safe for command-palette indexing', () => {
@@ -149,6 +168,12 @@ describe('persisted shortcut data normalization', () => {
     expect(normalizeDisplay({}).showFullItemName).toBe(false);
     expect(normalizeDisplay({ showFullItemName: true }).showFullItemName).toBe(true);
     expect(normalizeDisplay({ showFullItemName: 'true' as never }).showFullItemName).toBe(false);
+  });
+
+  it('v228 keeps presentation mode opt-in and defaults it off', () => {
+    expect(normalizeDisplay({}).presentationMode).toBe(false);
+    expect(normalizeDisplay({ presentationMode: true }).presentationMode).toBe(true);
+    expect(normalizeDisplay({ presentationMode: 'true' as never }).presentationMode).toBe(false);
   });
 
   it('keeps modern WinUI 3 mode opt-in and ignores malformed truthy values', () => {

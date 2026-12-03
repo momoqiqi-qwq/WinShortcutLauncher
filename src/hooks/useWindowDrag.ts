@@ -11,6 +11,8 @@ const NO_DRAG_SELECTOR = [
   '[role="button"]',
   '[data-no-drag]',
   '.item-card',
+  // v227: 成组框的四条边是「抓整组拖动」的把手，不能顺带把窗口拖走。
+  '.item-color-cluster-handle',
   '.top-tab',
   '.side-tab',
   '.menu-surface',
@@ -21,7 +23,10 @@ const NO_DRAG_SELECTOR = [
   '.global-search-backdrop',
   '.global-search-modal',
   '.transfer-station-panel',
-  '.station-item'
+  '.station-item',
+  // 图片预览是固定浮层；其中的双击、拖动和滚轮都属于图片交互，
+  // 不能冒泡到 app-shell 后被误识别成窗口拖动。
+  '.image-viewer'
 ].join(',');
 
 export function useWindowDrag() {

@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import type { Directory, ShortcutItem } from '../types';
+import { getDirectoryContentKind } from './directoryLinks';
 import {
   folderMirrorEntriesToItems,
   folderMirrorItemId,
@@ -24,7 +25,7 @@ export const MAPPED_DEFAULT_NAME = '映射文件夹';
 export const MAPPED_FOLDER_ITEM_PREFIX = MAPPED_ITEM_PREFIX;
 
 export function isMappedDirectory(directory?: Directory | null): boolean {
-  return (directory?.kind ?? 'normal') === 'mapped';
+  return getDirectoryContentKind(directory) === 'mapped';
 }
 
 /** 映射目录的根路径；未配置时返回空串。 */

@@ -27,9 +27,25 @@ function isSettingsTarget(target: EventTarget | null, event?: WheelEvent | Keybo
  * window 上的 capture 监听比卡片元素上的监听更早执行，所以这里必须先让道 ——
  * 不然一次捏合既缩放了图片、又把整个界面缩放了。
  */
-function isImageCardTarget(target: EventTarget | null) {
+export function isImageCardTarget(target: EventTarget | null) {
   const element = target as HTMLElement | null;
   return Boolean(element?.closest?.('.item-card.image-card'));
+}
+
+/**
+ * 图片预览自己的 wheel 监听负责按鼠标位置缩放。
+ *
+ * 触控板双指捏合在 Chromium 中会转成带 `ctrlKey` 的 wheel；这个 hook
+ * 位于 window capture 阶段，若不让行，预览层收不到事件，反而会缩放整个界面。
+ */
+export function isImageViewerTarget(target: EventTarget | null) {
+  const element = target as HTMLElement | null;
+  return Boolean(element?.closest?.('.image-viewer'));
+}
+
+function isImageViewerActive(target: EventTarget | null) {
+  if (isImageViewerTarget(target)) return true;
+  return typeof document !== 'undefined' && Boolean(document.querySelector('.image-viewer'));
 }
 
 export function useCtrlWheelZoom() {
@@ -57,7 +73,7 @@ export function useCtrlWheelZoom() {
     function handleWheel(event: WheelEvent) {
       if (!(event.ctrlKey || event.metaKey)) return;
       // v198: 鼠标在图片卡片上时，这次 Ctrl + 滚轮归卡片 —— 缩放框里的图片，不动界面。
-      if (isImageCardTarget(event.target)) return;
+      if (isImageCardTarget(event.target) || isImageViewerTarget(event.target)) return;
       event.preventDefault();
       event.stopPropagation();
 
@@ -73,6 +89,8 @@ export function useCtrlWheelZoom() {
 
     function handleKeyDown(event: KeyboardEvent) {
       if (!(event.ctrlKey || event.metaKey)) return;
+      // 预览层自己的快捷键负责图片缩放/复位；不要把 Ctrl + +/-/0 改成界面缩放。
+      if (isImageViewerActive(event.target)) return;
       const targetSettings = isSettingsTarget(event.target, event);
       const state = useAppStore.getState();
       const current = targetSettings

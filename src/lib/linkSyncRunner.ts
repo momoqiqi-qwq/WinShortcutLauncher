@@ -2,7 +2,7 @@ import type { Group } from '../types';
 import { useAppStore } from '../stores/appStore';
 import { normalizeGroups } from '../stores/appStore/normalizers';
 import { getActiveConfigProfileId, getConfigProfileConfig } from './configProfiles';
-import { applyLinkSources } from './directoryLinks';
+import { applyLinkSources, refreshLinkSourceLabels } from './directoryLinks';
 
 /**
  * v169: 链接同步引擎。
@@ -79,14 +79,18 @@ export async function syncDirectoryLinks(): Promise<LinkSyncOutcome> {
         const loaded = await loadProfileGroups(profileId);
         if (loaded) resolved.set(profileId, loaded);
       }));
-      const result = applyLinkSources(groups, (profileId) => (
+      const resolveGroups = (profileId: string) => (
         !profileId || profileId === activeProfileId ? groups : resolved.get(profileId)
-      ));
+      );
+      const result = applyLinkSources(groups, resolveGroups);
       total.unresolved = result.unresolved;
-      if (result.changed) {
+      // v256: 顺手把跨配置链接的源路径快照刷新一遍（老数据没有、源改名后也会过期）。
+      const labeled = refreshLinkSourceLabels(result.groups, resolveGroups, activeProfileId);
+      const nextGroups = labeled.changed ? labeled.groups : result.groups;
+      if (result.changed || labeled.changed) {
         total.changed = true;
         total.updated += result.updated;
-        useAppStore.setState({ groups: result.groups });
+        useAppStore.setState({ groups: nextGroups });
       }
     } while (rerunRequested);
   } finally {

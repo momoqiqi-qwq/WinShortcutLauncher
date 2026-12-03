@@ -2,6 +2,7 @@ import { systemToolsGroup } from '../../data/systemTools';
 import type {
   AppConfig,
   AutoSaveSettings,
+  GitHubBackupSettings,
   BehaviorSettings,
   DisplaySettings,
   Group,
@@ -23,6 +24,7 @@ import { defaultBrowserRouter } from '../../lib/browserRouter';
 export const DEFAULT_WINDOW_CONTROL_ORDER: WindowControlId[] = [
   'search',
   'transfer',
+  'linkDrop',
   'image',
   'profiles',
   'multiAccount',
@@ -40,7 +42,10 @@ export const defaultDisplay: DisplaySettings = {
   colorfulTextEnabled: true,
   fontFamily: '',
   fontApplyAreas: [],
+  fontScale: 1,
+  settingsFontSize: 12,
   showFullItemName: false,
+  presentationMode: false,
   labelLines: 2,
   charsPerLine: 8,
   fontSize: 12,
@@ -154,6 +159,8 @@ export const defaultMultiAccount: MultiAccountSettings = {
   autoFetchIcon: true,
   pinGenerated: false,
   activateTargetAfterCreate: true,
+  itemColor: '',
+  colorPerUrl: false,
   templates: [],
 };
 
@@ -178,6 +185,7 @@ export const defaultBehavior: BehaviorSettings = {
   edgeStripUseThemeColor: true,
   edgeStripColor: '#C36A2D',
   launchMode: 'double',
+  imageOcrEngine: 'high',
   urlOpenMode: 'default',
   autoStart: false,
   closeAction: 'tray',
@@ -194,6 +202,7 @@ export const defaultBehavior: BehaviorSettings = {
   itemDragGlowColor: '#5b8def',
   itemDragGlowBrightness: 0.72,
   promptRenameDroppedWebsite: true,
+  revealPanelOnExternalDrag: true,
 };
 
 export const defaultWindowState: WindowState = {
@@ -203,9 +212,19 @@ export const defaultWindowState: WindowState = {
 
 export const defaultAutoSave: AutoSaveSettings = {
   enabled: false,
+  saveOnExit: true,
   directory: '',
   intervalMinutes: 10,
   fileName: 'win-launcher-config-autosave.json',
+};
+
+export const defaultGitHubBackup: GitHubBackupSettings = {
+  enabled: false,
+  repository: '',
+  branch: 'main',
+  autoBackup: false,
+  intervalMinutes: 60,
+  deviceName: '',
 };
 
 export const defaultNotes: NoteSettings = {
@@ -221,6 +240,7 @@ export const defaultNotes: NoteSettings = {
   separatorLength: 14,
   dashSeparatorChar: '—',
   starSeparatorChar: '*',
+  phoneFlags: true,
 };
 
 export const defaultRainbow: RainbowSettings = {
@@ -273,6 +293,7 @@ export function cloneConfig(): AppConfig {
     multiAccount: { ...defaultMultiAccount, selectedTargetKeys: [], templates: [] },
     windowState: { ...defaultWindowState },
     autoSave: { ...defaultAutoSave },
+    githubBackup: { ...defaultGitHubBackup },
     transferItems: [],
     imageBrowserItems: [],
     globalSearch: { ...DEFAULT_GLOBAL_SEARCH_SETTINGS },

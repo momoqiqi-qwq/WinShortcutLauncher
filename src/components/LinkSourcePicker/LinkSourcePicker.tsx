@@ -12,6 +12,7 @@ import {
   type ConfigProfileMeta,
 } from '../../lib/configProfiles';
 import { isLinkableDirectorySource } from '../../lib/directoryLinks';
+import { getDirectoryKindLabel } from '../../lib/directoryExperience';
 import { normalizeGroups } from '../../stores/appStore/normalizers';
 import { useAppStore } from '../../stores/appStore';
 import './LinkSourcePicker.css';
@@ -117,9 +118,13 @@ export function LinkSourcePicker() {
     if (!request || !currentGroup || !ready) return;
     const targetDirectory = directoryChoices.find((directory) => directory.id === directoryId);
     const profileMeta = profiles.find((profile) => profile.id === profileId);
+    // v256: 记一份源路径快照。跨配置的源在界面线程上读不到实时名字，
+    // 菜单里「链接自：」就靠它显示真实来源，而不是一律写成「已过期的链接源」。
+    const sourceLabel = [currentGroup.name, targetDirectory?.name].filter(Boolean).join(' › ');
     close({
       profileId,
       ...(profileId ? { profileName: profileMeta?.name ?? '' } : {}),
+      ...(sourceLabel ? { sourceLabel } : {}),
       groupId: currentGroup.id,
       ...(request.mode === 'directory' && targetDirectory ? { directoryId: targetDirectory.id } : {}),
     });
@@ -187,7 +192,7 @@ export function LinkSourcePicker() {
               <option value="">{currentGroup ? '请选择子目录' : '先选择父目录'}</option>
               {directoryChoices.map((directory) => (
                 <option key={directory.id} value={directory.id}>
-                  {directory.name}{directory.kind === 'notes' ? '（便签）' : ''}
+                  {directory.name}{directory.kind && directory.kind !== 'normal' ? `（${getDirectoryKindLabel(directory) ?? directory.kind}）` : ''}
                 </option>
               ))}
             </select>

@@ -9,7 +9,8 @@ function config(groups: AppConfig['groups']): AppConfig {
     display: {} as AppConfig['display'],
     behavior: {} as AppConfig['behavior'],
     windowState: { opacity: 1, edgeAutoHide: false },
-    autoSave: { enabled: false, directory: '', intervalMinutes: 5, fileName: 'x.json' },
+    autoSave: { enabled: false, saveOnExit: true, directory: '', intervalMinutes: 5, fileName: 'x.json' },
+    githubBackup: { enabled: false, repository: '', branch: 'main', autoBackup: false, intervalMinutes: 60, deviceName: '' },
   };
 }
 

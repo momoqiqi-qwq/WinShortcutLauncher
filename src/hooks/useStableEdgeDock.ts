@@ -24,6 +24,8 @@ export type StableEdgeDockOptions = {
   ghostFrameFix?: boolean;
   mouseLeaveHideMs?: number;
   useMainWindowStrip?: boolean;
+  /** v271: 外部拖入（浏览器拖出网页 / HTML / 文件）时把贴边隐藏的面板叫出来。 */
+  revealOnExternalDrag?: boolean;
 };
 
 type NativeEdgeOptions = {
@@ -46,6 +48,7 @@ type NativeEdgeOptions = {
   ghostFrameFix: boolean;
   mouseLeaveHideMs: number;
   useMainWindowStrip: boolean;
+  revealOnExternalDrag: boolean;
 };
 
 const EDGE_STRIP_LABEL = 'edge-strip';
@@ -108,6 +111,7 @@ function buildEdgeOptions(opts: StableEdgeDockOptions, override: Partial<NativeE
     ghostFrameFix: opts.ghostFrameFix ?? true,
     mouseLeaveHideMs: opts.mouseLeaveHideMs ?? opts.animationMs ?? 90,
     useMainWindowStrip: opts.useMainWindowStrip ?? true,
+    revealOnExternalDrag: opts.revealOnExternalDrag ?? true,
     ...override,
   };
 }
@@ -189,5 +193,6 @@ export function useStableEdgeDock(options: StableEdgeDockOptions) {
     options.ghostFrameFix,
     options.mouseLeaveHideMs,
     options.useMainWindowStrip,
+    options.revealOnExternalDrag,
   ]);
 }

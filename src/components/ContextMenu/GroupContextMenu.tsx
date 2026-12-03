@@ -1,4 +1,5 @@
-import { ChevronRight, ClipboardPaste, Copy, FolderPlus, FolderSymlink, Link2, Merge, Palette, RefreshCw, Scissors, Trash2, Unlink } from 'lucide-react';
+import { COLOR_PRESETS } from '../../lib/colorPresets';
+import { ChevronRight, ClipboardPaste, Copy, FolderPlus, FolderSymlink, Link2, Merge, Palette, RefreshCw, RotateCcw, Scissors, Trash2, Unlink } from 'lucide-react';
 import { useMemo, useState, type MouseEvent } from 'react';
 import type { ContextMenuState } from '../../types';
 import { useAppStore } from '../../stores/appStore';
@@ -11,16 +12,6 @@ import { uiPickLinkSource } from '../../lib/linkSourcePicker';
 import { describeLinkSource } from '../../lib/directoryLinks';
 import { getActiveConfigProfileId } from '../../lib/configProfiles';
 
-const GROUP_COLOR_PRESETS = [
-  { label: '默认', value: '' },
-  { label: '琥珀', value: '#f59e0b' },
-  { label: '青绿', value: '#10b981' },
-  { label: '天蓝', value: '#0ea5e9' },
-  { label: '紫色', value: '#8b5cf6' },
-  { label: '玫红', value: '#ec4899' },
-  { label: '珊瑚', value: '#f97316' },
-  { label: '石墨', value: '#64748b' },
-] as const;
 
 interface GroupContextMenuProps {
   menu: Extract<ContextMenuState, { kind: 'group' }>;
@@ -45,6 +36,7 @@ export function GroupContextMenu({ menu, onClose }: GroupContextMenuProps) {
   const addLinkedDirectory = useAppStore((state) => state.addLinkedDirectory);
   const addLinkedGroup = useAppStore((state) => state.addLinkedGroup);
   const detachLink = useAppStore((state) => state.detachLink);
+  const clearGroupLinkName = useAppStore((state) => state.clearGroupLinkName);
   const syncLinks = useAppStore((state) => state.syncLinks);
   const hiddenItems = new Set(experience.groupContextMenuHiddenItems ?? []);
   const show = (id: import('../../types').GroupContextMenuItemId) => !hiddenItems.has(id);
@@ -176,6 +168,14 @@ export function GroupContextMenu({ menu, onClose }: GroupContextMenuProps) {
     onClose();
   }
 
+  /** v182: 丢掉显示名覆盖，名字重新跟着源父目录走（源父目录一直没被改过）。 */
+  async function resetLinkName() {
+    clearGroupLinkName(currentGroup.id);
+    await syncLinks();
+    showLauncherNotice('已恢复跟随源名称');
+    onClose();
+  }
+
   async function removeLink() {
     const ok = await uiConfirm(`解除「${currentGroup.name}」的链接吗？已经同步过来的子目录与项目会保留成普通内容。`);
     if (!ok) { onClose(); return; }
@@ -217,6 +217,7 @@ export function GroupContextMenu({ menu, onClose }: GroupContextMenuProps) {
       {show('linkGroup') && <div className="menu-item" onMouseEnter={() => setOpenSubmenu(null)} onClick={() => void linkNewGroup()}><span>链接父目录…</span><FolderSymlink size={15} /></div>}
       {show('linkDirectory') && <div className="menu-item" onMouseEnter={() => setOpenSubmenu(null)} onClick={() => void linkDirectoryIntoGroup()}><span>链接子目录…</span><Link2 size={15} /></div>}
       {currentGroup.link && show('linkRefresh') && <div className="menu-item" onMouseEnter={() => setOpenSubmenu(null)} onClick={() => void refreshLink()}><span>立即同步链接</span><RefreshCw size={15} /></div>}
+      {currentGroup.link && currentGroup.linkNameOverride && show('linkResetName') && <div className="menu-item" title="名字重新跟着源父目录走（源那边一直没被改过）" onMouseEnter={() => setOpenSubmenu(null)} onClick={() => void resetLinkName()}><span>跟随源名称</span><RotateCcw size={15} /></div>}
       {currentGroup.link && show('linkDetach') && <div className="menu-item" onMouseEnter={() => setOpenSubmenu(null)} onClick={() => void removeLink()}><span>解除链接</span><Unlink size={15} /></div>}
       {currentGroup.link && <div className="menu-empty-hint">链接自：{describeLinkSource(currentGroup.link, { groups, activeProfileId: getActiveConfigProfileId() ?? '' })}（内容自动同步）</div>}
       {show('merge') && <div className={`menu-item with-submenu ${targetGroups.length === 0 ? 'disabled' : ''}`} onMouseEnter={() => setOpenSubmenu('merge')} onClick={() => targetGroups.length > 0 && setOpenSubmenu((value) => value === 'merge' ? null : 'merge')}>
@@ -241,8 +242,8 @@ export function GroupContextMenu({ menu, onClose }: GroupContextMenuProps) {
       {show('color') && <div className="menu-item with-submenu" onMouseEnter={() => setOpenSubmenu('color')} onClick={() => setOpenSubmenu((value) => value === 'color' ? null : 'color')}>
         <span>父目录背景色</span><ChevronRight size={14} />
         {openSubmenu === 'color' && (
-          <div className="menu-surface directory-submenu small-submenu">
-            {GROUP_COLOR_PRESETS.map((preset) => (
+          <div className="menu-surface directory-submenu small-submenu color-preset-submenu">
+            {COLOR_PRESETS.map((preset) => (
               <div
                 className="menu-item"
                 key={preset.label}

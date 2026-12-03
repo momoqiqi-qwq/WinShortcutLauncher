@@ -37,6 +37,30 @@ export interface ImageBrowserGroup {
   order: number;
 }
 
+/**
+ * v232：Quicker 本地 HTTP API 的连接参数。
+ *
+ * 取字走「Quicker 动作」：HTTP API 只接受 copy/paste/input/open/action 这几种操作，
+ * 没有直接的 OCR 操作，所以要在 Quicker 里准备一个装了识字步骤的动作，
+ * 数据（图片路径）传进去，动作把识别文本返回。
+ */
+export interface QuickerOcrConfig {
+  port: number;
+  /** 安全连接（HTTPS/WSS）。Quicker 默认开启，域名形如 127-0-0-1.lan.quicker.cc。 */
+  secure: boolean;
+  token: string;
+  /** 动作 ID（建议），也接受动作名。 */
+  action: string;
+  maxWaitMs: number;
+  /**
+   * v233：结果怎么取回来。
+   * `returnValue` = 动作把识别文本设为返回值（要自己搭一个包装动作）。
+   * `clipboard` = 我们先把图放进剪贴板，让现成动作去识别、把字复制到剪贴板，跑完我们再读回来
+   *               （这样动作库里现成的 OCR 动作就能直接用，不用改造）。
+   */
+  delivery: 'returnValue' | 'clipboard';
+}
+
 export interface ImageBrowserSettings {
   enabled: boolean;
   panelWidth: number;
@@ -60,6 +84,14 @@ export interface ImageBrowserSettings {
   showCopyAllButton: boolean;
   showClearButton: boolean;
   showActiveActions: boolean;
+  /**
+   * v249：「添加图片」的文件对话框从哪个目录开始。
+   * 空串 = 不指定，交给系统对话框自己决定位置（目录被改名/盘没挂上时也是这个效果）。
+   */
+  addImageDir: string;
+  /** v232：取字引擎。`local` = 内置 PP-OCRv6（逐字可选），`quicker` = 走 Quicker 的识字服务（纯文本）。 */
+  ocrEngine: 'local' | 'quicker';
+  quickerOcr: QuickerOcrConfig;
 }
 
 export interface ImageBrowserItem {
@@ -127,6 +159,12 @@ export const DEFAULT_GLOBAL_SEARCH_SETTINGS: GlobalSearchSettings = {
   ctrlEnterAction: 'locate',
 };
 
+/**
+ * v249：两个「添加图片」入口的文件对话框默认打开这里。
+ * 设置面板里可以改：输入框直接写、或点「选择文件夹」从磁盘挑；也可以清空（= 交给系统决定）。
+ */
+export const DEFAULT_ADD_IMAGE_DIR = 'E:\\Pictures\\Yue';
+
 export const DEFAULT_IMAGE_BROWSER_SETTINGS: ImageBrowserSettings = {
   enabled: true,
   panelWidth: 860,
@@ -150,6 +188,9 @@ export const DEFAULT_IMAGE_BROWSER_SETTINGS: ImageBrowserSettings = {
   showCopyAllButton: true,
   showClearButton: true,
   showActiveActions: true,
+  addImageDir: DEFAULT_ADD_IMAGE_DIR,
+  ocrEngine: 'local',
+  quickerOcr: { port: 668, secure: true, token: '', action: '', maxWaitMs: 30000, delivery: 'returnValue' },
 };
 
 export const DEFAULT_TRANSFER_STATION_SETTINGS: TransferStationSettings = {

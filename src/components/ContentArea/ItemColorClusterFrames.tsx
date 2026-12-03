@@ -1,3 +1,4 @@
+import type { RefObject } from 'react';
 import { ColorClusterFrames } from '../ColorClusterFrames';
 import type { ColorFrameCluster } from '../../lib/colorFrames';
 
@@ -6,6 +7,9 @@ import type { ColorFrameCluster } from '../../lib/colorFrames';
  *
  * v166 起实现搬到通用的 `ColorClusterFrames`（左侧子目录也要同一套画法），这里只固定内容区的参数：
  * 项目卡片 `.item-card[data-item-id]`、外扩 5px、网格不是滚动容器所以不夹边。
+ *
+ * v227: 内容区的框可以抓着边把整组一起拖动（左侧子目录不开），
+ * 落点指示条由 `ShortcutGrid` 渲染在网格里，通过 ref 传进来。
  */
 
 interface ItemColorClusterFramesProps {
@@ -14,11 +18,25 @@ interface ItemColorClusterFramesProps {
   gridRef: { current: HTMLDivElement | null };
   /** 排序拖动中淡出，避免框停在旧位置。 */
   suppressed: boolean;
+  /** 允许抓框边拖动整组（排序模式不对 / 有搜索词时为 false）。 */
+  dragEnabled?: boolean;
+  insertIndicatorRef?: RefObject<HTMLDivElement | null>;
+  onClusterDrop?: (cluster: ColorFrameCluster, targetId: string, before: boolean) => void;
+  onClusterDragChange?: (clusterId: string | null) => void;
 }
 
-export function ItemColorClusterFrames({ clusters, gridRef, suppressed }: ItemColorClusterFramesProps) {
+export function ItemColorClusterFrames({
+  clusters,
+  gridRef,
+  suppressed,
+  dragEnabled = false,
+  insertIndicatorRef,
+  onClusterDrop,
+  onClusterDragChange,
+}: ItemColorClusterFramesProps) {
   return (
     <ColorClusterFrames
+      backfill
       clusters={clusters}
       containerRef={gridRef}
       itemSelector=".item-card[data-item-id]"
@@ -27,6 +45,10 @@ export function ItemColorClusterFrames({ clusters, gridRef, suppressed }: ItemCo
       segmentClassName="item-color-cluster-segment"
       pad={5}
       suppressed={suppressed}
+      dragEnabled={dragEnabled}
+      insertIndicatorRef={insertIndicatorRef}
+      onClusterDrop={onClusterDrop}
+      onClusterDragChange={onClusterDragChange}
     />
   );
 }

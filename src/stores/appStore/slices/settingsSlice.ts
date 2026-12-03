@@ -9,6 +9,7 @@ import {
 } from '../../../utils/v16Types';
 import {
   defaultAutoSave,
+  defaultGitHubBackup,
   defaultBehavior,
   defaultDisplay,
   defaultMultiAccount,
@@ -24,6 +25,7 @@ import {
   normalizeMultiAccountSettings,
   normalizeNoteSettings,
   normalizeRainbow,
+  normalizeWindowOpacity,
 } from '../normalizers';
 import type { AppSliceCreator, SettingsSlice } from '../types';
 
@@ -55,11 +57,21 @@ export const createSettingsSlice: AppSliceCreator<SettingsSlice> = (set) => ({
       : normalizeBehavior({ ...state.behavior, edgeAutoHide: settings.edgeAutoHide });
     return {
       behavior,
-      windowState: { ...state.windowState, ...settings, edgeAutoHide: behavior.edgeAutoHide },
+      windowState: {
+        ...state.windowState,
+        ...settings,
+        opacity: settings.opacity === undefined
+          ? state.windowState.opacity
+          : normalizeWindowOpacity(settings.opacity, state.windowState.opacity),
+        edgeAutoHide: behavior.edgeAutoHide,
+      },
     };
   }),
   updateAutoSave: (settings) => set((state) => ({
     autoSave: { ...state.autoSave, ...settings },
+  })),
+  updateGitHubBackup: (settings) => set((state) => ({
+    githubBackup: { ...state.githubBackup, ...settings },
   })),
   updateGlobalSearch: (settings) => set((state) => ({
     globalSearch: { ...DEFAULT_GLOBAL_SEARCH_SETTINGS, ...(state.globalSearch ?? {}), ...settings },
@@ -131,6 +143,7 @@ export const createSettingsSlice: AppSliceCreator<SettingsSlice> = (set) => ({
     multiAccount: { ...defaultMultiAccount, selectedTargetKeys: [] },
     windowState: { ...defaultWindowState },
     autoSave: { ...defaultAutoSave },
+    githubBackup: { ...defaultGitHubBackup },
     globalSearch: { ...DEFAULT_GLOBAL_SEARCH_SETTINGS },
     transferStation: { ...DEFAULT_TRANSFER_STATION_SETTINGS },
     imageBrowser: { ...DEFAULT_IMAGE_BROWSER_SETTINGS },

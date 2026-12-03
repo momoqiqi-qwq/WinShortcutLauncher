@@ -151,6 +151,7 @@ export function UiDialogHost() {
     finish({
       source: websiteNameSource,
       name,
+      nameEdited: websiteNameEditedRef.current,
       browserRoute: websiteBrowserRoute,
       singleClickAction: websiteSingleClickAction,
       doubleClickAction: websiteDoubleClickAction,
@@ -199,7 +200,7 @@ export function UiDialogHost() {
                 title={websiteTitleDraft}
               >
                 <span>标签页标题</span>
-                <small>{websiteTitleLoading ? '正在获取标题…' : websiteTitleDraft || '暂无标题'}</small>
+                <small>{websiteTitleLoading ? '正在获取中文标题…' : websiteTitleDraft || '暂无标题'}</small>
               </button>
               <button
                 type="button"

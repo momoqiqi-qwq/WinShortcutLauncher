@@ -15,7 +15,8 @@ use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromRect, MONITO
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
 #[cfg(target_os = "windows")]
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-  AnimateWindow, EnumWindows, GetCursorPos, GetWindowLongW, GetWindowRect, GetWindowTextW,
+  AnimateWindow, EnumWindows, GetCursorPos, GetForegroundWindow, GetWindowLongW, GetWindowRect,
+  GetWindowTextW,
   GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, SetLayeredWindowAttributes,
   SetWindowLongW, SetWindowPos, ShowWindow, AW_BLEND, AW_HIDE, AW_HOR_NEGATIVE, AW_HOR_POSITIVE,
   AW_SLIDE, AW_VER_NEGATIVE, AW_VER_POSITIVE, GWL_EXSTYLE, HWND_TOPMOST, LWA_ALPHA, SW_HIDE,
@@ -59,6 +60,10 @@ pub struct NativeEdgeOptions {
   pub mouse_leave_hide_ms: u32,
   #[serde(default = "default_use_main_window_strip")]
   pub use_main_window_strip: bool,
+  /// v271: 按住左键拖着一个网页 / 链接 / 文件朝隐藏的面板走来时，提前把面板滑出来，
+  /// 不用等指针压到那几像素的触发条上。
+  #[serde(default = "default_true")]
+  pub reveal_on_external_drag: bool,
 }
 
 fn default_animation_style() -> String { "animate-window".into() }
@@ -96,6 +101,7 @@ impl Default for NativeEdgeOptions {
       ghost_frame_fix: true,
       mouse_leave_hide_ms: 90,
       use_main_window_strip: true,
+      reveal_on_external_drag: true,
     }
   }
 }
@@ -125,6 +131,47 @@ impl SimpleRect {
   fn contains(self, x: i32, y: i32) -> bool {
     x >= self.x && x < self.right() && y >= self.y && y < self.bottom()
   }
+}
+
+/// v271: 一次左键拖动的手势探针。用来分辨"正拖着一个外来对象"和"在拖窗口 / 只是点了没动"。
+#[cfg(target_os = "windows")]
+#[derive(Debug, Clone, Copy)]
+struct DragProbe {
+  /// 按下左键时的指针位置，用来排除原地点击。
+  start: (i32, i32),
+  /// 按下左键时的前台窗口矩形。拖动窗口会改变它，OLE 拖放不会。
+  source: Option<SimpleRect>,
+  /// 这次按住期间是否已经触发过提前显示（每次按住只触发一次）。
+  fired: bool,
+}
+
+/// 指针到矩形的最短距离（切比雪夫口径，矩形内部为 0）。
+#[cfg(target_os = "windows")]
+fn rect_gap(rect: SimpleRect, x: i32, y: i32) -> i32 {
+  let dx = if x < rect.x {
+    rect.x - x
+  } else if x >= rect.right() {
+    x - rect.right() + 1
+  } else {
+    0
+  };
+  let dy = if y < rect.y {
+    rect.y - y
+  } else if y >= rect.bottom() {
+    y - rect.bottom() + 1
+  } else {
+    0
+  };
+  dx.max(dy)
+}
+
+#[cfg(target_os = "windows")]
+fn foreground_rect() -> Option<SimpleRect> {
+  let hwnd = unsafe { GetForegroundWindow() };
+  if hwnd.is_null() || !window_alive(hwnd) {
+    return None;
+  }
+  rect_from_hwnd(hwnd)
 }
 
 static STARTED: AtomicBool = AtomicBool::new(false);
@@ -943,6 +990,8 @@ fn animate_show(hwnd: HWND, edge: Edge, rect: SimpleRect, ms: u32, style: &str) 
 fn native_loop(config: Arc<Mutex<NativeEdgeOptions>>) {
   const AUTO_EDGE_THRESHOLD: i32 = 20;
   const AUTO_BOUNCE_MS: u32 = 420;
+  /// v271: 指针离隐藏面板这么近、又正拖着一个外来对象时，就提前把面板滑出来。
+  const DRAG_APPROACH_PX: i32 = 220;
 
   #[derive(Debug)]
   enum Mode {
@@ -978,6 +1027,11 @@ fn native_loop(config: Arc<Mutex<NativeEdgeOptions>>) {
   let mut wake_requires_pointer_visit = false;
   let mut last_mode_tag = mode.tag();
   let mut last_redock: Option<Instant> = None;
+  // v271: 拖动提前显示。drag_probe 记录本次按住左键的手势，drag_pending 表示"该弹但还没弹"，
+  // drag_revealed 表示这次展开是拖动引起的，松手后要按正常离开逻辑收回。
+  let mut drag_probe: Option<DragProbe> = None;
+  let mut drag_pending = false;
+  let mut drag_revealed = false;
 
   loop {
     let cfg = lock_settings(&config).clone();
@@ -1208,6 +1262,64 @@ fn native_loop(config: Arc<Mutex<NativeEdgeOptions>>) {
       continue;
     }
 
+    // v271: 拖动提前显示。OLE 的 DragEnter 只有指针真的压到窗口上才会来，而贴边隐藏后只剩
+    // 几像素的触发条，等压上去再弹已经晚了。这里用"左键按住 + 指针位置"粗判用户正拖着一个
+    // 外来对象朝面板走来：只要指针离隐藏位置足够近就先滑出来，松手刚好落进网格。
+    // 三个排除条件保证它不会被误触：移动过一小段（不是单击）、拖动源窗口几何没变
+    // （拖动窗口本身会让窗口跟着走）、指针已经离开源窗口（排除在浏览器页面里拖图片换标签）。
+    let drag_target = if cfg.reveal_on_external_drag {
+      match &mode {
+        Mode::Hidden { strip_rect, .. } => Some(*strip_rect),
+        Mode::AutoHidden { restore_rect, .. } => Some(*restore_rect),
+        _ => None,
+      }
+    } else {
+      None
+    };
+    let left_held = is_left_button_down();
+    // 松手：清掉手势；如果面板是这次拖动叫出来、指针又不在面板上，改回"正常可收起"的姿态，
+    // 让下一轮的离开逻辑把它动画收回去（否则它会一直挂在外面直到用户碰它一次）。
+    if !left_held {
+      drag_probe = None;
+      drag_pending = false;
+      if drag_revealed {
+        drag_revealed = false;
+        if let Mode::OpenedByStrip { edge, main_rect, .. } = &mode {
+          let (edge, main_rect) = (*edge, *main_rect);
+          if !main_rect.contains(cx, cy) {
+            let back = Instant::now()
+              .checked_sub(Duration::from_millis(1200))
+              .unwrap_or_else(Instant::now);
+            mode = Mode::OpenedByStrip { edge, main_rect, shown_at: back, entered_main: true };
+            edge_log("drag reveal: released off panel; letting it retract");
+          }
+        }
+      }
+    } else if let Some(target) = drag_target {
+      if drag_probe.is_none() {
+        drag_probe = Some(DragProbe { start: (cx, cy), source: foreground_rect(), fired: false });
+      }
+      if let Some(probe) = drag_probe.as_mut() {
+        if !probe.fired {
+          let moved = (cx - probe.start.0).abs().max((cy - probe.start.1).abs()) >= 12;
+          let source_stable = match (probe.source, foreground_rect()) {
+            (Some(a), Some(b)) => !rect_moved(a, b, 3),
+            (None, None) => true,
+            _ => false,
+          };
+          let away_from_source = probe.source.map_or(true, |r| !r.contains(cx, cy));
+          let near_panel = rect_gap(target, cx, cy) <= DRAG_APPROACH_PX;
+          if moved && source_stable && away_from_source && near_panel {
+            probe.fired = true;
+            drag_pending = true;
+            edge_log(&format!("drag approach at ({cx}, {cy}) -> reveal panel"));
+          }
+        }
+      }
+    } else {
+      drag_probe = None;
+    }
+
     match mode {
       Mode::Hidden { edge, main_rect, strip_rect, mut must_exit_strip } => {
         // v160: 状态与现实对账。主窗口被外部显示出来（例如从别的入口还原）时，旧的隐藏状态已失效。
@@ -1232,7 +1344,13 @@ fn native_loop(config: Arc<Mutex<NativeEdgeOptions>>) {
         if !inside_strip {
           must_exit_strip = false;
         }
-        if inside_strip && !must_exit_strip {
+        // v271: 拖动提前显示复用触发条悬停的展开路径，只是不用指针真的压到那几像素上。
+        let drag_show = drag_pending;
+        if drag_show {
+          drag_pending = false;
+          drag_revealed = true;
+        }
+        if (inside_strip && !must_exit_strip) || drag_show {
           hide_strip(cached_strip);
           animate_show(cached_main, edge, main_rect, cfg.animation_ms, &cfg.animation_style);
           reveal_hold_until = Some(Instant::now() + Duration::from_millis(1400));
@@ -1296,7 +1414,13 @@ fn native_loop(config: Arc<Mutex<NativeEdgeOptions>>) {
         if !inside_visible {
           must_exit_visible = false;
         }
-        if cfg.auto_edge_bounce && inside_visible && !must_exit_visible {
+        // v271: 拖动提前显示不依赖"自动回弹"开关 —— 回弹关掉时悬停本来就不弹，拖进来仍然要弹。
+        let drag_show = drag_pending;
+        if drag_show {
+          drag_pending = false;
+          drag_revealed = true;
+        }
+        if (cfg.auto_edge_bounce && inside_visible && !must_exit_visible) || drag_show {
           hide_strip(cached_strip);
           let from = rect_from_hwnd(cached_main).unwrap_or(hidden_rect);
           if start_position_slide(cached_main, from, restore_rect, AUTO_BOUNCE_MS) {
@@ -1368,7 +1492,8 @@ fn native_loop(config: Arc<Mutex<NativeEdgeOptions>>) {
         // 必须先进入过主窗口，并且展开后经过短暂保护时间，才允许离开后隐藏。
         let leave_guard_ms = if cfg.mouse_leave_hide_ms <= 10 { 0 } else { 80 };
         let can_hide_after_reveal = entered_main && shown_at.elapsed() > Duration::from_millis(leave_guard_ms);
-        if !inside_main && can_hide_after_reveal {
+        // v271: 拖动期间面板必须一直挂着 —— 指针还停在浏览器那边，不能按"离开就收起"处理。
+        if !inside_main && can_hide_after_reveal && !drag_revealed {
           if cfg.use_main_window_strip {
             hide_strip(cached_strip);
             let visible = cfg.edge_visible_pixels.max(cfg.strip_size).clamp(2, 48);
@@ -1717,6 +1842,27 @@ pub fn prepare_tray_show(ms: u64) {
   FORCE_SHOW.store(false, Ordering::SeqCst);
   let until = mono_millis().saturating_add(ms.max(250));
   NATIVE_SUSPEND_UNTIL_MS.store(until, Ordering::SeqCst);
+}
+
+/// v271: 外部拖入（浏览器拖出网页 / HTML / 文件，或资源管理器拖文件）已经压到窗口上时，
+/// 把贴边隐藏的面板叫出来。和主循环里的"靠近就提前显示"是两道保险：那道在指针还离一段距离时生效，
+/// 这道兜住"指针直接落进触发条 / 面板位置"的情况。设置项关掉时两道都不动作。
+pub fn reveal_for_external_drag() {
+  if TRAY_HIDDEN.load(Ordering::SeqCst) {
+    return;
+  }
+  // 拖放线程不该为读一个开关去等主循环的锁；读不到就按默认（开）处理。
+  let config = settings();
+  let enabled = match config.try_lock() {
+    Ok(cfg) => cfg.reveal_on_external_drag,
+    Err(_) => true,
+  };
+  if !enabled {
+    return;
+  }
+  WAKE_REQUIRES_POINTER_VISIT.store(true, Ordering::SeqCst);
+  FORCE_SHOW.store(true, Ordering::SeqCst);
+  edge_log("external drag entered window: reveal edge panel");
 }
 
 #[tauri::command]

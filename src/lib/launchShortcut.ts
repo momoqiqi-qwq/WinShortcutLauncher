@@ -18,6 +18,8 @@ async function applyAfterLaunch(state: AppSnapshot) {
 }
 
 export async function launchShortcutItem(item: ShortcutItem, asAdmin = false) {
+  // v193: 文本框没有可启动的目标，打开动作由卡片自己处理成「编辑文本」。
+  if (item.type === 'text') return;
   const state = useAppStore.getState();
   const browserRoute = item.type === 'url'
     ? resolveBrowserRoute(item, state.groups, state.browserRouter)

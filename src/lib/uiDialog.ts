@@ -6,6 +6,7 @@ export type WebsiteNameChoiceSource = 'title' | 'address';
 export type WebsiteNameChoiceResult = {
   source: WebsiteNameChoiceSource;
   name: string;
+  nameEdited?: boolean;
   browserRoute: BrowserRouteOverride;
   singleClickAction?: ItemClickAction;
   doubleClickAction?: ItemClickAction;

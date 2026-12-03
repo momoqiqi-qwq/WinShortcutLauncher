@@ -12,22 +12,8 @@ import { SettingsSurfaceAppearanceControls } from './SettingsSurfaceAppearanceCo
 import { ParentGroupAppearanceControls } from './ParentGroupAppearanceControls';
 import { ColorFrameAppearanceControls } from './ColorFrameAppearanceControls';
 import { getEffectiveCardMinHeight, getEffectiveCardWidth } from '../../lib/cardMetrics';
-
-
-const WINDOW_CONTROL_LABELS: Array<{ id: WindowControlId; label: string; hint?: string }> = [
-  { id: 'search', label: '全局搜索' },
-  { id: 'transfer', label: '文件中转站' },
-  { id: 'image', label: '图片预览' },
-  { id: 'profiles', label: '多配置', hint: '管理多个独立配置并切换当前配置' },
-  { id: 'multiAccount', label: '多账号', hint: '把同一网址批量分配到 Chrome / Floorp 等浏览器 Profile' },
-  { id: 'sortGroups', label: '父目录 A-Z 排列', hint: '点击先保存当前顺序并按字母排列，再点一次还原之前的顺序' },
-  { id: 'add', label: '新增父目录' },
-  { id: 'settingsQuick', label: '设置快捷入口', hint: '打开常用子设置菜单' },
-  { id: 'settings', label: '设置' },
-  { id: 'pin', label: '置顶钉子' },
-  { id: 'minimize', label: '最小化' },
-  { id: 'close', label: '关闭' },
-];
+import { WINDOW_CONTROL_ENTRIES } from '../../lib/windowControls';
+import { WindowControlPreview } from './WindowControlPreview';
 
 export type InterfaceSectionId =
   | 'global'
@@ -695,13 +681,11 @@ export function DisplaySettings({ requestedSection, onRequestedSectionHandled }:
         </div>
         <SliderRow label="按钮大小" min={24} max={48} step={1} value={globalDisplay.windowControlSize ?? 34} unit="px" onChange={(value) => setGlobal({ windowControlSize: value })} />
         <SliderRow label="按钮间距" min={0} max={18} step={1} value={globalDisplay.windowControlGap ?? 8} unit="px" onChange={(value) => setGlobal({ windowControlGap: value })} />
-        <div className={`window-control-preview window-control-preview-${globalDisplay.windowControlStyle ?? 'round'}`} style={{ '--window-control-size': `${globalDisplay.windowControlSize ?? 34}px`, '--window-control-gap': `${globalDisplay.windowControlGap ?? 8}px` } as CSSProperties}>
-          <span>⌕</span><span>⇅</span><span>▤</span><span>A-Z</span><span>＋</span><span>⚙</span><span>📌</span><span>－</span><span>×</span>
-        </div>
+        <WindowControlPreview display={globalDisplay} />
         <div className="field-row">
           <label>右上角功能是否显示</label>
           <div className="window-control-visibility-list">
-            {WINDOW_CONTROL_LABELS.map((item) => (
+            {WINDOW_CONTROL_ENTRIES.map((item) => (
               <label className="check-row compact-check-row" key={item.id} title={item.hint}>
                 <input
                   type="checkbox"
@@ -716,7 +700,7 @@ export function DisplaySettings({ requestedSection, onRequestedSectionHandled }:
             <button className="btn-secondary" onClick={showAllWindowControls}>全部显示</button>
             <button className="btn-secondary" onClick={hideNonEssentialWindowControls}>只留基础按钮</button>
           </div>
-          <small>关闭某个开关后，主界面右上角对应功能按钮会隐藏；按钮顺序仍可在主界面右上角拖动调整。</small>
+          <small>关闭某个开关后，主界面右上角对应功能按钮会隐藏；按钮顺序仍可在主界面右上角拖动调整。也可以直接在主界面右键某个按钮，选「在当前配置隐藏」或「在所有配置隐藏」——前者只改这份配置，后者一并写进其余配置。</small>
         </div>
       </CollapsibleSection>
 

@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
-import type { ImageCardSize, ShortcutItem } from '../types';
+import type { ImageCardSize, ImageCropRect, ShortcutItem } from '../types';
 
 /**
  * 「图片卡片」：项目一旦带上 `item.imageSize`，就不再画成「图标 + 名字」，
@@ -81,6 +81,38 @@ export function isImageCardItem(item: Pick<ShortcutItem, 'imageSize'> | null | u
 }
 
 /**
+ * v270: 这个项目能不能「一键变成图片卡片」。
+ *
+ * 只认**图片格式的文件**项目（png / jpg / webp / gif / svg / ico …，按扩展名判断、不读盘），
+ * 而且必须还没变成图片卡片 —— 已经是图片卡片的再点一次没有意义。
+ * 网址项目不算：图片卡片是把磁盘上那张图铺进卡片，网址走的是浏览器路由那套。
+ */
+export function canBecomeImageCard(item: Pick<ShortcutItem, 'type' | 'path' | 'imageSize'> | null | undefined): boolean {
+  if (!item) return false;
+  if (item.type !== 'file') return false;
+  if (isImageCardItem(item)) return false;
+  return isImageFilePath(item.path ?? '');
+}
+
+/**
+ * v270: 变成图片卡片要落盘的补丁 —— 和空白处「添加图片」长出来的卡片完全一致
+ * （默认尺寸 + 裁切铺满），所以两条入口做出来的卡片手感相同。
+ */
+export function imageCardPatch(): Partial<ShortcutItem> {
+  return { imageSize: defaultImageCardSize(), imageFit: 'cover', imageZoom: undefined, imageCrop: undefined };
+}
+
+/**
+ * v270: 图片卡片还原成普通「图标 + 名字」卡片的补丁。
+ *
+ * 四个字段一起清：只清 imageSize 会留下孤立的缩放/框选值，下次再变回图片卡片
+ * 就会把上一次的放大倍数（甚至别的图上的框选）带回来。
+ */
+export function iconCardPatch(): Partial<ShortcutItem> {
+  return { imageSize: undefined, imageFit: undefined, imageZoom: undefined, imageCrop: undefined };
+}
+
+/**
  * v198: 把缩放倍数夹进合法区间；缺项 / 脏值一律回到 1（原样显示）。
  *
  * 保留三位小数：滚轮是一路乘上去的，不留小数位会让连续缩放越来越粗糙。
@@ -118,4 +150,77 @@ export function stepImageCardZoom(current: number, deltaY: number): number {
  */
 export function allowImagePreview(path: string): Promise<string> {
   return invoke<string>('allow_image_preview', { path });
+}
+
+/* ------------------------------------------------------------------ v229 缩略图框选 */
+
+/** 框选至少要占图片这么多比例，太窄的框当脏数据丢掉。 */
+export const IMAGE_CROP_MIN_RATIO = 0.02;
+
+function roundCropValue(value: number): number {
+  return Math.round(value * 10000) / 10000;
+}
+
+/**
+ * v229: 归一化框选矩形清洗。坏值（NaN / 负数 / 到处都是）一律返回 null，
+ * 让缩略图回到整张图，而不是画成一块空白。
+ */
+export function clampImageCropRect(value: unknown): ImageCropRect | null {
+  if (!value || typeof value !== 'object') return null;
+  const raw = value as Record<string, unknown>;
+  const numbers = [raw.x, raw.y, raw.width, raw.height].map((entry) => Number(entry));
+  if (!numbers.every((entry) => Number.isFinite(entry))) return null;
+  const [x, y, rawWidth, rawHeight] = numbers;
+  const width = Math.min(1, Math.max(IMAGE_CROP_MIN_RATIO, rawWidth));
+  const height = Math.min(1, Math.max(IMAGE_CROP_MIN_RATIO, rawHeight));
+  return {
+    x: roundCropValue(Math.min(Math.max(0, x), 1 - width)),
+    y: roundCropValue(Math.min(Math.max(0, y), 1 - height)),
+    width: roundCropValue(width),
+    height: roundCropValue(height)
+  };
+}
+
+/** v229: 这个项目当前的缩略图框选；没框选过就是 null（整张图）。 */
+export function resolveImageCrop(item: Pick<ShortcutItem, 'imageCrop'> | null | undefined): ImageCropRect | null {
+  if (!item?.imageCrop) return null;
+  return clampImageCropRect(item.imageCrop);
+}
+
+export interface ImageCropLayout {
+  /** 图片按「框选那块刚好铺满」放大后的显示尺寸。 */
+  width: number;
+  height: number;
+  /** 相对图片盒子左上角的偏移（负值 = 图片被推向左边 / 上边）。 */
+  left: number;
+  top: number;
+}
+
+/**
+ * v229: 把「框选那块」铺满卡片盒子的像素布局算出来。
+ *
+ * 思路：先按框选的宽高把图片放大到刚好盖住盒子（cover 语义，等比，绝不拉伸），
+ * 再把框的中心对齐到盒子中心 —— 于是盒子（`overflow: hidden`）里看到的就是框内那块。
+ * 缩放/平移都在这里一次算完，样式里只写 px 和 absolute，不再叠 transform，省得和
+ * `imageZoom` 的 transform 打架。
+ */
+export function layoutImageCrop(
+  crop: ImageCropRect | null | undefined,
+  natural: { width: number; height: number } | null | undefined,
+  box: { width: number; height: number } | null | undefined
+): ImageCropLayout | null {
+  if (!crop || !natural || !box) return null;
+  const { width: naturalWidth, height: naturalHeight } = natural;
+  const { width: boxWidth, height: boxHeight } = box;
+  if (!(naturalWidth > 0 && naturalHeight > 0 && boxWidth > 0 && boxHeight > 0)) return null;
+  const cropWidth = crop.width * naturalWidth;
+  const cropHeight = crop.height * naturalHeight;
+  if (!(cropWidth > 0 && cropHeight > 0)) return null;
+  const scale = Math.max(boxWidth / cropWidth, boxHeight / cropHeight);
+  return {
+    width: naturalWidth * scale,
+    height: naturalHeight * scale,
+    left: boxWidth / 2 - (crop.x * naturalWidth + cropWidth / 2) * scale,
+    top: boxHeight / 2 - (crop.y * naturalHeight + cropHeight / 2) * scale
+  };
 }

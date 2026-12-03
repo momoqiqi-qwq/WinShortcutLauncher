@@ -14,8 +14,25 @@ const ALL_FONT_AREAS = FONT_AREAS.map((item) => item.id);
 export function FontSettingsSection() {
   const display = useAppStore((state) => state.display);
   const updateDisplay = useAppStore((state) => state.updateDisplay);
+  const notes = useAppStore((state) => state.notes);
+  const updateNoteSettings = useAppStore((state) => state.updateNoteSettings);
   const selectedAreas = display.fontApplyAreas ?? [];
   const fontFamily = display.fontFamily ?? '';
+  const fontScale = Math.max(0.8, Math.min(1.5, Number(display.fontScale) || 1));
+  const settingsFontSize = Math.max(9, Math.min(20, Number(display.settingsFontSize) || 12));
+
+  // v179: 只把字号相关的项还原，不动字体名称与生效区域。
+  function resetFontSizes() {
+    updateDisplay({
+      fontScale: 1,
+      settingsFontSize: 12,
+      fontSize: 12,
+      sidebarFontSize: 14,
+      topTabFontSize: 14,
+      menuFontSize: 14,
+    });
+    updateNoteSettings({ fontSize: 15 });
+  }
 
   function toggleArea(area: FontApplyArea) {
     const next = selectedAreas.includes(area)
@@ -65,6 +82,88 @@ export function FontSettingsSection() {
               <input type="checkbox" checked={selectedAreas.includes(area.id)} onChange={() => toggleArea(area.id)} />
             </label>
           ))}
+        </div>
+      </section>
+
+      <section className="settings-section narrow-section" id="settings-font-size">
+        <div className="settings-section-title-row">
+          <div>
+            <h3>字体大小</h3>
+            <p className="settings-hint">「整体字号」等比缩放主界面文字；下面的分项可单独微调各区域，互不覆盖。</p>
+          </div>
+          <button type="button" className="btn-secondary btn-compact" onClick={resetFontSizes}>恢复默认</button>
+        </div>
+        <div id="font-scale" data-settings-target="font-scale">
+          <SettingsSliderRow
+            label="整体字号"
+            min={80}
+            max={150}
+            step={5}
+            unit="%"
+            value={Math.round(fontScale * 100)}
+            onChange={(value) => updateDisplay({ fontScale: value / 100 })}
+          />
+        </div>
+        <p className="settings-hint">影响父目录、子目录、项目名称、右键菜单、便签和设置界面；只缩放字号，不改变卡片与侧栏尺寸。</p>
+        <div id="font-size-item-label" data-settings-target="font-size-item-label">
+          <SettingsSliderRow
+            label="项目名称"
+            min={10}
+            max={20}
+            unit="px"
+            value={display.fontSize}
+            onChange={(value) => updateDisplay({ fontSize: value })}
+          />
+        </div>
+        <div id="font-size-sidebar" data-settings-target="font-size-sidebar">
+          <SettingsSliderRow
+            label="左侧子目录"
+            min={11}
+            max={22}
+            unit="px"
+            value={display.sidebarFontSize}
+            onChange={(value) => updateDisplay({ sidebarFontSize: value })}
+          />
+        </div>
+        <div id="font-size-top-tab" data-settings-target="font-size-top-tab">
+          <SettingsSliderRow
+            label="顶部父目录"
+            min={10}
+            max={22}
+            unit="px"
+            value={display.topTabFontSize ?? 14}
+            onChange={(value) => updateDisplay({ topTabFontSize: value })}
+          />
+        </div>
+        <div id="font-size-menu" data-settings-target="font-size-menu">
+          <SettingsSliderRow
+            label="右键菜单"
+            min={12}
+            max={20}
+            unit="px"
+            value={display.menuFontSize}
+            onChange={(value) => updateDisplay({ menuFontSize: value })}
+          />
+        </div>
+        <div id="font-size-settings" data-settings-target="font-size-settings">
+          <SettingsSliderRow
+            label="设置界面"
+            min={9}
+            max={20}
+            unit="px"
+            value={settingsFontSize}
+            onChange={(value) => updateDisplay({ settingsFontSize: value })}
+          />
+        </div>
+        <div id="font-size-note" data-settings-target="font-size-note">
+          <SettingsSliderRow
+            label="便签正文"
+            min={10}
+            max={32}
+            unit="px"
+            value={notes.fontSize ?? 15}
+            onChange={(value) => updateNoteSettings({ fontSize: value })}
+          />
         </div>
       </section>
 

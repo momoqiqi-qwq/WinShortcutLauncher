@@ -14,6 +14,11 @@ export function DragSettingsSection() {
         拖入网站后显示命名选择界面
       </label>
       <p className="settings-hint">默认开启。开启后可在“标签页标题命名”和“网站地址命名”之间选择，也可以先手动修改其中一个再确定；取消则不添加该网站。关闭后直接使用浏览器提供的名称或域名。</p>
+      <label className="check-row">
+        <input type="checkbox" checked={behavior.revealPanelOnExternalDrag !== false} onChange={(event) => updateBehavior({ revealPanelOnExternalDrag: event.target.checked })} />
+        拖动文件或网页时提前显示面板
+      </label>
+      <p className="settings-hint">默认开启。面板贴在屏幕边缘自动隐藏（只剩几像素的触发条）后，只要按住左键拖着一个网页、链接或文件靠近屏幕边缘，面板就会先整块滑出来，不用等指针压到触发条上，松手正好落进网格。拖动窗口、在浏览器页面里拖图片换标签这类动作不会触发。关掉后只在指针压到触发条时按原来的贴边规则弹出。</p>
       <SliderRow label="项目长按进入拖动" min={80} max={1200} step={10} value={behavior.itemDragLongPressMs ?? 220} unit=" ms" onChange={(value) => updateBehavior({ itemDragLongPressMs: value })} />
       <SliderRow label="拖动前允许抖动" min={2} max={28} step={1} value={behavior.itemDragTolerance ?? 10} unit=" px" onChange={(value) => updateBehavior({ itemDragTolerance: value })} />
       <div className="settings-subtitle settings-subtitle-spaced">拖动外观</div>

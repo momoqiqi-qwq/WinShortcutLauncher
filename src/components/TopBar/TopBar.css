@@ -70,6 +70,13 @@
   border-color: var(--accent);
 }
 
+/* v252: Shift 连选 / Ctrl 追加选 —— 非当前项的第二档高亮，别抢 active 的实心白字。 */
+.top-tab.multi-selected:not(.active) {
+  border-color: color-mix(in srgb, var(--group-accent, var(--accent)) 60%, var(--border));
+  background: color-mix(in srgb, var(--group-accent, var(--accent)) 26%, var(--panel-2));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--group-accent, var(--accent)) 26%, transparent);
+}
+
 .top-tab.has-custom-color.active {
   background: var(--group-accent, var(--accent));
   border-color: var(--group-accent, var(--accent));
@@ -87,6 +94,45 @@
 
 .top-tab.dragging {
   opacity: 0.58;
+}
+
+/* V250：链接父目录 —— 组标签右上角挂一枚小字，标明这组内容是从别处镜像来的。
+   只有链接组才把 overflow 放开，普通标签的超长省略行为保持原样。 */
+.top-tab.has-link {
+  position: relative;
+  overflow: visible;
+}
+
+.top-tab.has-link > span:not(.top-tab-link-badge) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* V257：角标底色跟随所属父目录（组标签）自己的底色 —— 普通态、自定义色、选中态、
+   Shift 多选态都由 background-color: inherit 自动跟随，标签换色角标跟着换；
+   只留橙色小字当标记。原先的实心 accent 底色 + 1.5px panel 描边会把角标"切"成一张贴纸，
+   选中时还会再变成白底，都是和父目录底色不一致的来源，这里一并去掉。 */
+.top-tab-link-badge {
+  position: absolute;
+  top: -6px;
+  right: -5px;
+  height: 14px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background-color: inherit;
+  color: var(--link-badge-color, #ff8a3d);
+  font-size: 9px;
+  font-weight: 600;
+  line-height: 14px;
+  letter-spacing: 0.01em;
+  pointer-events: none;
+  box-shadow: none;
+}
+
+.app-shell.reduce-motion .top-tab-link-badge {
+  transition: none;
 }
 
 .top-tab-input {

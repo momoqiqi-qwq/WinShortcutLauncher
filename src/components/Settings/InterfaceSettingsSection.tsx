@@ -25,6 +25,20 @@ export function InterfaceSettingsSection({ requestedSection, onRequestedSectionH
           onChange={(modernWinUI3Mode) => updateDisplay({ modernWinUI3Mode })}
         />
       </section>
+      <section
+        className="settings-section narrow-section presentation-mode-settings"
+        id="presentation-mode"
+        data-settings-target="presentation-mode"
+        data-settings-focus="演示模式"
+      >
+        <div className="settings-section-title-row"><h3>演示模式</h3></div>
+        <ToggleCard
+          label="演示模式"
+          hint="打开后，文字框卡片和便签里的正文只显示前 3 位（后面用 … 代替），方便投屏、录屏或截图时不让别人看全文。真实内容一个字节都不会改，关掉立刻恢复；演示模式下文字框不能改字、便签变为只读。"
+          checked={display.presentationMode === true}
+          onChange={(presentationMode) => updateDisplay({ presentationMode })}
+        />
+      </section>
       <DisplaySettings requestedSection={requestedSection as InterfaceSectionId | null | undefined} onRequestedSectionHandled={onRequestedSectionHandled} />
       <section className="settings-section narrow-section">
         <div className="settings-section-title-row">

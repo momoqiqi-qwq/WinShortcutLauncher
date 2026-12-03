@@ -25,7 +25,8 @@ import { matchesItemQuery, nextKeyboardItemIndex } from '../../../lib/itemExperi
 import { uiAlert } from '../../../lib/uiDialog';
 import { formatShortcut, shortcutMatchesEvent } from '../../../lib/keyboardShortcuts';
 import { getMappedPath, isMappedDirectory } from '../../../lib/mappedFolder';
-import { resolveColorFrameClusters, resolveColorFrameColors } from '../../../lib/colorFrames';
+import { moveClusterBlock, resolveColorFrameClusters, resolveColorFrameColors } from '../../../lib/colorFrames';
+import type { ColorFrameCluster } from '../../../lib/colorFrames';
 import { getEffectiveCardMinHeight, getEffectiveCardWidth } from '../../../lib/cardMetrics';
 import { ItemColorClusterFrames } from '../ItemColorClusterFrames';
 import type { MirrorKind } from '../../../lib/folderMirror';
@@ -62,6 +63,7 @@ export function ShortcutGrid({
   const transferStation = useAppStore((state) => state.transferStation);
   const reorderItems = useAppStore((state) => state.reorderItems);
   const selectItem = useAppStore((state) => state.selectItem);
+  const setItemViewOrder = useAppStore((state) => state.setItemViewOrder);
   const startMenuItems = useAppStore((state) => state.startMenuItems);
   const startMenuLoading = useAppStore((state) => state.startMenuLoading);
   const refreshStartMenu = useAppStore((state) => state.refreshStartMenu);
@@ -111,6 +113,8 @@ export function ShortcutGrid({
     [experience.searchIncludesPath, items, query],
   );
   const ids = useMemo(() => filteredItems.map((item) => item.id), [filteredItems]);
+  // v254: Shift 连选按「你看到的顺序」量范围，所以每帧的显示顺序都交给 store 一份。
+  useEffect(() => { setItemViewOrder(ids); }, [ids, setItemViewOrder]);
   // v148: 相邻组合 —— 内容区按显示顺序（含搜索过滤后的顺序）分组，组内共用同一基色系。
   const frameColors = useMemo(() => resolveColorFrameColors(
     filteredItems.map((item) => ({ id: item.id, color: item.color })),
@@ -128,7 +132,14 @@ export function ShortcutGrid({
   );
   const showColorClusters = (display.colorFrameClusterFrame ?? true) && colorClusters.length > 0;
   const gridRef = useRef<HTMLDivElement | null>(null);
+  const clusterIndicatorRef = useRef<HTMLDivElement | null>(null);
   const [sorting, setSorting] = useState(false);
+  // v227: 抓成组框的边把整组一起拖动 —— 只有「自定义排序 + 无搜索词 + 普通子目录 + 非多选」时才有意义。
+  const clusterDragEnabled = display.sortMode === 'custom'
+    && !query.trim()
+    && !isAllDirectory
+    && !mirrorKind
+    && !multiSelectMode;
   const selectedItemIdSet = useMemo(() => new Set(selectedItemIds), [selectedItemIds]);
   const itemDragActivationConstraint = behavior.launchMode === 'single'
     ? { distance: Math.max(2, Math.min(8, Math.round((behavior.itemDragTolerance ?? 10) / 2))) }
@@ -237,6 +248,14 @@ export function ShortcutGrid({
     reorderItems(activeDirectory.id, arrayMove(ids, oldIndex, newIndex));
   }
 
+  // v227: 抓框边把整组项目搬到目标卡片的前 / 后 —— 成员在块内保持原相对顺序。
+  function handleClusterDrop(cluster: ColorFrameCluster, targetId: string, before: boolean) {
+    if (!clusterDragEnabled) return;
+    const next = moveClusterBlock(ids, cluster.itemIds, targetId, before);
+    if (next === ids) return;
+    reorderItems(activeDirectory.id, next);
+  }
+
   function renderGrid() {
     if (items.length === 0) {
       if (mirrorKind) {
@@ -306,8 +325,16 @@ export function ShortcutGrid({
     ));
 
     // v156: 同色相邻项目的成组框，作为网格里的绝对定位子元素，不占网格单元、不吃点击。
+    // v227: 框的边变成把手，抓住即可把整组一起搬到别处。
     const clusterFrames = showColorClusters ? (
-      <ItemColorClusterFrames clusters={colorClusters} gridRef={gridRef} suppressed={sorting} />
+      <ItemColorClusterFrames
+        clusters={colorClusters}
+        gridRef={gridRef}
+        suppressed={sorting}
+        dragEnabled={clusterDragEnabled}
+        insertIndicatorRef={clusterIndicatorRef}
+        onClusterDrop={handleClusterDrop}
+      />
     ) : null;
 
     if (isAllDirectory || mirrorKind) {
@@ -334,6 +361,8 @@ export function ShortcutGrid({
           <div ref={gridRef} className="items-grid">
             {clusterFrames}
             {cards}
+            {/* v227: 整组拖动时的落点指示条（不占布局，位置由拖动运行时写入）。 */}
+            <div ref={clusterIndicatorRef} className="item-cluster-insert-indicator" aria-hidden="true" />
           </div>
         </SortableContext>
       </DndContext>

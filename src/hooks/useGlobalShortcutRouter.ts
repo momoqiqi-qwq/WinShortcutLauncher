@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { useAppStore } from '../stores/appStore';
+import { useImageViewerStore } from '../stores/imageViewerStore';
 import { shortcutMatchesEvent } from '../lib/keyboardShortcuts';
 import { isStartMenuItemId } from '../lib/startMenu';
 import { isMappedItemId } from '../lib/mappedFolder';
@@ -49,6 +50,7 @@ export function useGlobalShortcutRouter({
     }
 
     async function handleKeyDown(event: KeyboardEvent) {
+      if (event.defaultPrevented || useImageViewerStore.getState().open) return;
       const state = useAppStore.getState();
       const shortcuts = state.shortcuts;
 

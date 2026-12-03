@@ -75,6 +75,28 @@
   /* 手柄要压在边框上（负偏移），所以卡片本身不能裁剪。 */
   overflow: visible;
   transition: box-shadow 140ms ease, border-color 140ms ease;
+  touch-action: none;
+  user-select: none;
+}
+
+.html-card-head {
+  cursor: grab;
+}
+
+.html-card.is-dragging {
+  z-index: 5;
+  cursor: grabbing;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 32%, transparent), 0 14px 30px rgba(30, 42, 60, 0.24);
+}
+
+.html-card.is-dragging .html-card-head,
+.html-cards.is-sorting .html-card {
+  cursor: grabbing;
+}
+
+.html-cards.is-sorting .html-card-handle {
+  pointer-events: none;
 }
 
 .html-card:hover {
@@ -107,6 +129,11 @@
   color: color-mix(in srgb, var(--html-accent, var(--accent)) 55%, var(--text));
 }
 
+/* v243: 拖边框期间整墙先别做过渡 —— 其余卡片的阴影 / 边框补间在每一帧里都要重绘一遍。 */
+.html-cards.is-resizing .html-card {
+  transition: none;
+}
+
 .html-card.resizing {
   border-color: var(--accent);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 32%, transparent), 0 10px 26px rgba(30, 42, 60, 0.18);
@@ -134,6 +161,27 @@
   text-overflow: ellipsis;
   flex: 1 1 auto;
   min-width: 0;
+}
+
+/* v243: 双击标题就地改名 —— 输入框直接占标题那一格，高度对齐 34px 的卡头。 */
+.html-card-name-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 22px;
+  margin: 0;
+  padding: 0 6px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 20px;
+  color: var(--text);
+  background: var(--panel-solid, #fff);
+  border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--border));
+  border-radius: 6px;
+  outline: none;
+  cursor: text;
+  user-select: text;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 20%, transparent);
 }
 
 .html-card-badge {
@@ -334,4 +382,46 @@
 @keyframes html-spin {
   from { transform: rotate(0deg); }
   to { transform: rotate(360deg); }
+}
+
+/* ---------- v196: 卡片隐藏 / 显示隐藏项目 ---------- */
+
+/* 工具栏上的「显示隐藏项目」开关：有隐藏卡时带数字，打开时高亮。 */
+.html-hidden-toggle.has-count {
+  width: auto;
+  min-width: 22px;
+  gap: 4px;
+  padding: 0 6px;
+}
+
+.html-hidden-toggle.is-on {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+}
+
+.html-hidden-count {
+  font-size: 10px;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 被隐藏的卡片被「显示」出来时：虚线框 + 褪色，一眼能看出它处于隐藏状态。 */
+.html-card.is-hidden {
+  border-style: dashed;
+  border-color: color-mix(in srgb, var(--muted) 55%, var(--border));
+  opacity: 0.55;
+}
+
+.html-card.is-hidden:hover {
+  opacity: 0.92;
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+}
+
+.html-card.is-hidden .html-card-preview {
+  filter: saturate(0.45);
+}
+
+.html-card-badge-hidden {
+  color: var(--muted);
+  background: color-mix(in srgb, var(--muted) 20%, transparent);
 }

@@ -504,14 +504,18 @@ impl IDropTarget_Impl for NativeBrowserDropTarget_Impl {
       *self.enter_is_valid.get() = recognized && cursor_effect != DROPEFFECT_NONE;
     }
     if cursor_effect != DROPEFFECT_NONE {
+      // v271: 面板贴在屏幕边缘自动隐藏时，拖进来的东西一压到窗口就把面板滑出来，
+      // 否则用户得先把指针塞进那几像素的触发条里才看得见面板。
+      crate::edge_dock_native::reveal_for_external_drag();
       self.emit_hover(true, Some(pt));
     }
 
     // v156: 悬停阶段就把标题抓起来。用户从浏览器拖到落点通常还有几百毫秒，
     // 等他松手时标题往往已经在缓存里，对话框第一帧就能显示真标题。
+    // v196: 链接文字（通常就是英文原题）一起送进预热，翻译也在悬停阶段跑完。
     if recognized && has_url && !has_files {
-      if let (Some(url), None) = extract_url_and_title(data_obj) {
-        website_metadata::prefetch_title(&url);
+      if let (Some(url), title) = extract_url_and_title(data_obj) {
+        website_metadata::prefetch_title_with_supplied(&url, title.as_deref());
       }
     }
     Ok(())

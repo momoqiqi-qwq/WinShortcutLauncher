@@ -10,6 +10,7 @@ import {
 import {
   cloneConfig,
   defaultAutoSave,
+  defaultGitHubBackup,
   defaultWindowState,
 } from '../defaults';
 import {
@@ -21,6 +22,7 @@ import {
   normalizeMultiAccountSettings,
   normalizeNoteSettings,
   normalizeRainbow,
+  normalizeWindowOpacity,
 } from '../normalizers';
 import type { AppSliceCreator, ConfigSlice } from '../types';
 
@@ -33,10 +35,15 @@ function asRecord(value: unknown): UnknownRecord {
 }
 
 export const createConfigSlice: AppSliceCreator<ConfigSlice> = (set, get) => ({
-  importConfig: (configValue) => set(() => {
+  importConfig: (configValue, options) => set((state) => {
     const config = asRecord(configValue);
     const groups = normalizeGroups(config.groups, cloneConfig().groups);
     const first = getFirstDirectory(groups, { normalized: true });
+    // V202: 切换配置时保留「项目剪贴板」—— 复制过的项目切到别的配置还能直接粘贴。
+    // 剪贴板里存的是快照（snapshotShortcutItems），跨配置粘贴走克隆、生成新 id，不会撞 id。
+    // 剪切（Ctrl+X）跨配置没有移动语义可依：源目录留在原配置里，所以一律降级成复制，
+    // 用户在新配置里粘到的是一份副本，原配置里的项目原封不动。
+    const keepClipboard = options?.keepItemClipboard === true && state.itemClipboard.length > 0;
     return {
       groups,
       theme: typeof config.theme === 'string' && config.theme.trim() ? config.theme.trim() : 'dark-soft',
@@ -44,8 +51,13 @@ export const createConfigSlice: AppSliceCreator<ConfigSlice> = (set, get) => ({
       behavior: normalizeBehavior(config.behavior as never),
       browserRouter: normalizeBrowserRouter(config.browserRouter, asRecord(config.behavior).urlOpenMode),
       multiAccount: normalizeMultiAccountSettings(config.multiAccount),
-      windowState: { ...defaultWindowState, ...asRecord(config.windowState) },
+      windowState: {
+        ...defaultWindowState,
+        ...asRecord(config.windowState),
+        opacity: normalizeWindowOpacity(asRecord(config.windowState).opacity, defaultWindowState.opacity),
+      },
       autoSave: { ...defaultAutoSave, ...asRecord(config.autoSave) },
+      githubBackup: { ...defaultGitHubBackup, ...asRecord(config.githubBackup) },
       transferItems: Array.isArray(config.transferItems) ? config.transferItems : [],
       imageBrowserItems: Array.isArray(config.imageBrowserItems) ? config.imageBrowserItems : [],
       globalSearch: normalizeGlobalSearchSettings({ ...DEFAULT_GLOBAL_SEARCH_SETTINGS, ...asRecord(config.globalSearch) }),
@@ -60,7 +72,7 @@ export const createConfigSlice: AppSliceCreator<ConfigSlice> = (set, get) => ({
       activeDirectoryId: first.directoryId,
       selectedItemIds: [],
       multiSelectMode: false,
-      itemClipboard: [],
+      itemClipboard: keepClipboard ? state.itemClipboard : [],
       itemClipboardMode: 'copy',
       selectedNavTarget: null,
       settingsOpen: get().settingsOpen,
@@ -77,6 +89,7 @@ export const createConfigSlice: AppSliceCreator<ConfigSlice> = (set, get) => ({
       multiAccount: state.multiAccount,
       windowState: state.windowState,
       autoSave: state.autoSave,
+      githubBackup: state.githubBackup,
       transferItems: state.transferItems,
       imageBrowserItems: state.imageBrowserItems,
       globalSearch: state.globalSearch,

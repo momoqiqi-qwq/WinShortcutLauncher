@@ -23,6 +23,8 @@ export interface PaletteEntry {
   directoryId?: string;
   groupName?: string;
   directoryName?: string;
+  /** 便签正文的完整索引文本；detail 只负责在结果行里显示短预览。 */
+  searchText?: string;
   item?: ShortcutItem;
   settingTab?: SettingsTabId;
   /** v154: 细粒度设置项的定位信息，命中后直接落到分类 + 折叠区 + 控件。 */
@@ -33,6 +35,13 @@ export interface PaletteEntry {
   useCount?: number;
   recentAt?: number;
   score?: number;
+  /**
+   * V226: 跨配置搜索（「全配置」开关）命中的条目来自哪个配置。
+   * 当前配置自己的条目不带这几个字段，所以结果行里「有 profileName 就是别的配置」。
+   */
+  profileId?: string;
+  profileName?: string;
+  profileColor?: string;
 }
 
 export const normalizePaletteText = normalizeSearchText;
@@ -120,7 +129,7 @@ export function scorePaletteEntry(entry: PaletteEntry, rawQuery: string, setting
   } else if (entry.kind === 'directory' || entry.kind === 'note') {
     if (settings.searchInSubGroup) weightedFields.push([entry.title, 1]);
     if (settings.searchInGroup && entry.groupName) weightedFields.push([entry.groupName, 0.62]);
-    if (entry.kind === 'note') weightedFields.push([entry.detail ?? '', 0.34]);
+    if (entry.kind === 'note') weightedFields.push([entry.searchText ?? entry.detail ?? '', 0.34]);
   } else {
     weightedFields.push([entry.title, 1], [entry.subtitle, 0.58], [entry.detail ?? '', 0.32]);
   }
@@ -213,6 +222,7 @@ export function buildPaletteEntries(
           title: `便签正文：${directoryName.trim() ? directoryName : '未命名便签'}`,
           subtitle: `${groupName} / 便签`,
           detail: noteText.slice(0, 240),
+          searchText: noteText,
           keywords: ['便签', '笔记'],
           usageKey: `note:${directory.id}`,
           groupId: group.id,
@@ -227,8 +237,10 @@ export function buildPaletteEntries(
           kind: 'item',
           title: typeof item.name === 'string' ? item.name : String(item.name ?? '未命名项目'),
           subtitle: `${groupName} / ${directoryName}`,
-          detail: typeof item.path === 'string' ? item.path : String(item.path ?? ''),
-          keywords: [item.type, item.type === 'url' ? '网址' : '项目'],
+          detail: item.type === 'text'
+            ? String(item.textBox?.text ?? '')
+            : typeof item.path === 'string' ? item.path : String(item.path ?? ''),
+          keywords: [item.type, item.type === 'url' ? '网址' : item.type === 'text' ? '文本' : '项目'],
           aliases: [],
           favorite: Boolean(item.pinned),
           usageKey: `item:${item.id}`,

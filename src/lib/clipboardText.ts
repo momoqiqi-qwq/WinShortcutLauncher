@@ -19,7 +19,7 @@ export async function writeTextToClipboard(value: string) {
   document.body.appendChild(textarea);
   textarea.select();
   try {
-    document.execCommand('copy');
+    if (!document.execCommand('copy')) throw new Error('系统未接受复制请求');
   } finally {
     document.body.removeChild(textarea);
   }

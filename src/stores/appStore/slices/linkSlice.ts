@@ -106,7 +106,15 @@ export const createLinkSlice: AppSliceCreator<LinkActions> = (set, get) => {
       const apply = <T extends Group | Directory>(entity: T): T => {
         const next = { ...entity };
         delete next.link;
-        if ((next as Directory).kind === 'link') (next as Directory).kind = 'normal';
+        // v182: 解除链接后名字就是普通名字了，显示名覆盖 / 镜像改名一起丢掉。
+        delete next.linkNameOverride;
+        if ('linkDirectoryNames' in next) delete (next as Group).linkDirectoryNames;
+        if ((next as Directory).kind === 'link') {
+          const directory = next as Directory;
+          // 「全部」已物化为源项目快照，解除后不能再聚合本地父目录。
+          directory.kind = directory.linkKind === 'all' ? 'normal' : directory.linkKind ?? 'normal';
+          delete directory.linkKind;
+        }
         return next;
       };
       const groups = get().groups;

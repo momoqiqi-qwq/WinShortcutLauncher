@@ -14,6 +14,7 @@ export const QUICK_SETTINGS_CATALOG: QuickSettingDefinition[] = [
   { id: 'background', label: '主界面背景', description: '图片、视频、位置与透明度', tab: 'interface', section: 'background', group: '外观' },
   { id: 'settingsBackground', label: '设置窗口背景', description: '独立背景与毛玻璃效果', tab: 'interface', section: 'settingsBackground', group: '外观' },
   { id: 'interface', label: '界面布局', description: '缩放、滚动条、侧栏与顶栏', tab: 'interface', group: '外观' },
+  { id: 'presentationMode', label: '演示模式', description: '文字框 / 便签正文只显示前 3 位', tab: 'interface', group: '外观' },
   { id: 'font', label: '字体', description: '字体、生效区域与预览', tab: 'font', group: '外观' },
   { id: 'icons', label: '图标', description: '图标解析、缓存与来源', tab: 'icons', group: '外观' },
   { id: 'rainbow', label: '彩虹效果', description: '鼠标、拖尾、边框与文字', tab: 'rainbow', group: '外观' },

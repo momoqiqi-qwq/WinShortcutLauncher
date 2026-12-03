@@ -1,6 +1,7 @@
+import { COLOR_PRESETS } from '../../lib/colorPresets';
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
-import { ChevronRight, ClipboardCopy, ClipboardPaste, Copy, CopyPlus, FolderOpen, ImagePlus, Maximize, Palette, Pencil, Pin, PinOff, RefreshCw, RotateCcw, Scissors, Shield, Sparkles, Trash2, CheckSquare, Type } from 'lucide-react';
+import { ChevronRight, ClipboardCopy, ClipboardPaste, Copy, CopyPlus, FolderOpen, Image as ImageIcon, ImagePlus, ImageOff, Maximize, Palette, Pencil, Pin, PinOff, RefreshCw, RotateCcw, Scissors, Shield, Sparkles, Trash2, CheckSquare, Type } from 'lucide-react';
 import { useMemo, useState, useEffect, useRef, type FormEvent } from 'react';
 import type { BrowserRouteOverride, ContextMenuState, ItemClickAction, ShortcutItem, ShortcutType } from '../../types';
 import { useAppStore } from '../../stores/appStore';
@@ -18,7 +19,7 @@ import { writeTextToClipboard } from '../../lib/clipboardText';
 import { isStartMenuItemId } from '../../lib/startMenu';
 import { isMappedItemId } from '../../lib/mappedFolder';
 import { clampTextBoxFontSize, defaultTextBoxCard, textBoxDisplayName, type TextBoxAlign } from '../../lib/textBox';
-import { resolveImageCardZoom } from '../../lib/imageCard';
+import { canBecomeImageCard, iconCardPatch, imageCardPatch, resolveImageCardZoom, resolveImageCrop } from '../../lib/imageCard';
 import { collectDirectoryPreviews, previewableItemsOfDirectory, toPreviewSrc } from '../../lib/imagePreview';
 import { openImagePreview, updateImagePreviewEntries } from '../../stores/imageViewerStore';
 import { listen } from '@tauri-apps/api/event';
@@ -33,6 +34,8 @@ import {
   registerIconDropHandler,
 } from '../../lib/iconDrop';
 import { NATIVE_EXTERNAL_DRAG_STATE_EVENT, type NativeExternalDragStatePayload } from '../../lib/nativeExternalDrop';
+import { RichTextEditor } from '../RichTextEditor';
+import { readRichText, type RichTextValue } from '../../lib/richText';
 
 interface ItemContextMenuProps {
   menu: Extract<ContextMenuState, { kind: 'item' }>;
@@ -41,17 +44,6 @@ interface ItemContextMenuProps {
 
 type ItemSubmenu = 'text' | 'copy' | 'move' | 'color' | null;
 
-// v147: 与父目录/子目录背景色共用同一套色板，保证三处观感一致。
-const ITEM_COLOR_PRESETS = [
-  { label: '默认', value: '' },
-  { label: '琥珀', value: '#f59e0b' },
-  { label: '青绿', value: '#10b981' },
-  { label: '天蓝', value: '#0ea5e9' },
-  { label: '紫色', value: '#8b5cf6' },
-  { label: '玫红', value: '#ec4899' },
-  { label: '珊瑚', value: '#f97316' },
-  { label: '石墨', value: '#64748b' },
-] as const;
 
 
 function isAbsoluteLocalPath(value: string) {
@@ -75,7 +67,8 @@ function ItemEditDialog({ item, onSave, onCancel }: {
   const [singleClickAction, setSingleClickAction] = useState<ItemClickAction>(item.singleClickAction ?? 'inherit');
   const [doubleClickAction, setDoubleClickAction] = useState<ItemClickAction>(item.doubleClickAction ?? 'inherit');
   // v193: 文本框内容 / 字号 / 对齐。
-  const [text, setText] = useState(item.textBox?.text ?? '');
+  const [textValue, setTextValue] = useState<RichTextValue>({ text: item.textBox?.text ?? '', html: item.textBox?.html });
+  const textEditorRef = useRef<HTMLDivElement>(null);
   const [fontSize, setFontSize] = useState(String(item.textBox?.fontSize ?? 15));
   const [textAlign, setTextAlign] = useState<TextBoxAlign>(item.textBox?.align ?? 'left');
   // v215: 「图标」框支持把文件直接拖进来 —— 拖进来的文件就是项目的新图标来源。
@@ -154,7 +147,8 @@ function ItemEditDialog({ item, onSave, onCancel }: {
   function submit(event: FormEvent) {
     event.preventDefault();
     if (isText) {
-      const nextText = text.replace(/\r\n/g, '\n');
+      const nextValue = textEditorRef.current ? readRichText(textEditorRef.current) : textValue;
+      const nextText = nextValue.text.replace(/\r\n/g, '\n');
       onSave({
         name: name.trim() || textBoxDisplayName(nextText),
         type: 'text',
@@ -166,6 +160,7 @@ function ItemEditDialog({ item, onSave, onCancel }: {
         textBox: {
           ...(item.textBox ?? defaultTextBoxCard()),
           text: nextText,
+          html: nextValue.html,
           fontSize: clampTextBoxFontSize(fontSize),
           align: textAlign,
         },
@@ -196,12 +191,16 @@ function ItemEditDialog({ item, onSave, onCancel }: {
           <>
             <label className="edit-field">
               <span>文本内容</span>
-              <textarea
+              <RichTextEditor
+                ref={textEditorRef}
+                className="text-box-dialog-editor"
                 autoFocus
-                rows={8}
-                value={text}
-                placeholder="输入要显示的文字，支持换行"
-                onChange={(event) => setText(event.target.value)}
+                editable
+                value={textValue}
+                aria-label="文本内容"
+                style={{ fontSize: clampTextBoxFontSize(fontSize), textAlign }}
+                onChange={setTextValue}
+                onClick={(event) => { if ((event.target as HTMLElement).closest('a')) event.preventDefault(); }}
                 onKeyDown={(event) => {
                   if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
                     event.preventDefault();
@@ -228,7 +227,7 @@ function ItemEditDialog({ item, onSave, onCancel }: {
                   <option value="right">右对齐</option>
                 </select>
               </span>
-              <small className="settings-hint">字号可填 12–48；卡片大小仍然拖边框或四角调整，双击卡片也能直接改字。</small>
+              <small className="settings-hint">字号可填 12–48；卡片大小仍然拖边框或四角调整。单击卡片复制正文，双击则直接改字。</small>
             </label>
           </>
         ) : (
@@ -396,6 +395,9 @@ export function ItemContextMenu({ menu, onClose }: ItemContextMenuProps) {
   // 镜像子目录里的条目是真实文件，操作要落到文件上（开始菜单 / 映射文件夹同理）。
   const isStartMenuItem = isStartMenuItemId(currentItem.id);
   const isMappedItem = isMappedItemId(currentItem.id);
+  // v270: 图片文件 → 图片卡片。开始菜单 / 映射文件夹里的条目配置里没地方存 imageSize，
+  // 加了也是白加，所以这两类不出现这个按钮。
+  const canConvertToImageCard = !isStartMenuItem && !isMappedItem && canBecomeImageCard(currentItem);
 
   function copyActionItemsToDirectory(directoryId: string) {
     const count = copyItemsToDirectory(actionItemIds, directoryId);
@@ -412,7 +414,7 @@ export function ItemContextMenu({ menu, onClose }: ItemContextMenuProps) {
   async function openImagePreviewAction() {
     const path = currentItem.path;
     try {
-      openImagePreview({ src: await toPreviewSrc(path), path, name: currentItem.name || '图片' });
+      openImagePreview({ src: await toPreviewSrc(path), path, name: currentItem.name || '图片', itemId: currentItem.id, crop: resolveImageCrop(currentItem) ?? undefined });
       void collectDirectoryPreviews(previewableItemsOfDirectory(activeDirectory)).then(updateImagePreviewEntries).catch(() => undefined);
     } catch (error) {
       showLauncherNotice(`打不开预览：${String(error)}`);
@@ -501,6 +503,30 @@ export function ItemContextMenu({ menu, onClose }: ItemContextMenuProps) {
   function resetImageZoom() {
     updateItem(currentItem.id, { imageZoom: undefined });
     showLauncherNotice(`已还原「${currentItem.name}」的图片缩放`);
+    onClose();
+  }
+
+  /**
+   * v270: 把图片文件直接变成图片卡片 —— 卡片不再画「图标 + 名字」，改成把这张图本身铺满卡片，
+   * 之后拖边框改大小、Ctrl + 滚轮缩放图片，和空白处「添加图片」做出来的卡片一模一样。
+   */
+  function convertToImageCard() {
+    updateItem(currentItem.id, imageCardPatch());
+    showLauncherNotice(`已把「${currentItem.name}」变成图片卡片：拖边框或四角改大小，悬停按 Ctrl + 滚轮缩放图片`);
+    onClose();
+  }
+
+  /** v270: 图片卡片还原成普通的「图标 + 名字」卡片（缩放 / 框选一起清掉，不留脏数据）。 */
+  function revertToIconCard() {
+    updateItem(currentItem.id, iconCardPatch());
+    showLauncherNotice(`已把「${currentItem.name}」还原成图标卡片`);
+    onClose();
+  }
+
+  /** v229: 清掉框选出来的缩略图，缩略图回到整张图（卡片尺寸、缩放都不动）。 */
+  function resetImageCrop() {
+    updateItem(currentItem.id, { imageCrop: undefined });
+    showLauncherNotice(`「${currentItem.name}」的缩略图已还原为整张图`);
     onClose();
   }
 
@@ -690,6 +716,26 @@ export function ItemContextMenu({ menu, onClose }: ItemContextMenuProps) {
             <div className="menu-item" onClick={() => { invoke('open_file_location', { path: currentItem.path }).catch((error) => uiAlert(`打开所在文件夹失败：${String(error)}`)); onClose(); }}>
               <span>打开所在文件夹</span><FolderOpen size={14} />
             </div>
+            {canConvertToImageCard && (
+              <div
+                className="menu-item"
+                title="把这张图本身铺满卡片，不再画「图标 + 名字」；之后拖边框或四角改大小，悬停按 Ctrl + 滚轮缩放图片。只对图片格式的文件项目出现"
+                onMouseEnter={() => setOpenSubmenu(null)}
+                onClick={convertToImageCard}
+              >
+                <span>变成图片卡片</span><ImageIcon size={14} />
+              </div>
+            )}
+            {isImageCard && (
+              <div
+                className="menu-item"
+                title="回到「图标 + 名字」的普通卡片；图片缩放和框选出来的缩略图会一起清掉"
+                onMouseEnter={() => setOpenSubmenu(null)}
+                onClick={revertToIconCard}
+              >
+                <span>还原成图标卡片</span><ImageOff size={14} />
+              </div>
+            )}
           </>
         )}
         <div className="menu-separator" />
@@ -752,11 +798,21 @@ export function ItemContextMenu({ menu, onClose }: ItemContextMenuProps) {
             <span>还原图片缩放{imageZoom > 1 ? `（当前 ${Math.round(imageZoom * 100)}%）` : '（100%）'}</span><RotateCcw size={14} />
           </div>
         )}
+        {isImageCard && (
+          <div
+            className={`menu-item ${currentItem.imageCrop ? '' : 'disabled'}`}
+            title="双击图片打开放大预览 → 点「框选」拖出一块 → 双击确认，这一块就会成为卡片缩略图；点这里还原成整张图"
+            onMouseEnter={() => setOpenSubmenu(null)}
+            onClick={() => currentItem.imageCrop && resetImageCrop()}
+          >
+            <span>缩略图还原为整张图{currentItem.imageCrop ? '（当前是框选那块）' : '（未框选）'}</span><Maximize size={14} />
+          </div>
+        )}
         <div className="menu-item with-submenu" onMouseEnter={() => setOpenSubmenu('color')} onClick={() => setOpenSubmenu((value) => value === 'color' ? null : 'color')}>
           <span>项目背景色{actionCount > 1 ? `（${actionCount} 项）` : ''}</span><ChevronRight size={14} />
           {openSubmenu === 'color' && (
-            <div className="menu-surface directory-submenu small-submenu">
-              {ITEM_COLOR_PRESETS.map((preset) => (
+            <div className="menu-surface directory-submenu small-submenu color-preset-submenu">
+              {COLOR_PRESETS.map((preset) => (
                 <div
                   className="menu-item"
                   key={preset.label}

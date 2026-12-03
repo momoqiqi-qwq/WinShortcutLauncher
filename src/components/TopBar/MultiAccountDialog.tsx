@@ -1,12 +1,13 @@
 import { invoke } from '@tauri-apps/api/core';
-import { Check, Copy, Globe2, Layers3, Pencil, RefreshCw, Save, Trash2, UsersRound, Wrench, X } from 'lucide-react';
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { Ban, Check, Copy, Globe2, Layers3, Pencil, RefreshCw, Save, Trash2, UsersRound, Wrench, X } from 'lucide-react';
+import { useEffect, useMemo, useState, type CSSProperties, type FormEvent } from 'react';
 import { useBrowserCatalog } from '../../hooks/useBrowserCatalog';
 import { usePresenceTransition } from '../../hooks/usePresenceTransition';
 import { browserProfileOverrideKey, getBrowserProfileDisplayName } from '../../lib/browserRouter';
 import { createUrlShortcut } from '../../lib/createShortcutItems';
 import { buildOnlineFaviconUrl } from '../../lib/faviconProviders';
 import { makeId } from '../../lib/id';
+import { MULTI_ACCOUNT_COLOR_PRESETS, normalizeMultiAccountColor, resolveMultiAccountItemColor } from '../../lib/multiAccountColor';
 import { showLauncherNotice } from '../../lib/notify';
 import { uiConfirm, uiPrompt } from '../../lib/uiDialog';
 import { useAppStore } from '../../stores/appStore';
@@ -164,6 +165,8 @@ function templatePatch(template: MultiAccountTemplate) {
     autoFetchIcon: template.autoFetchIcon,
     pinGenerated: template.pinGenerated,
     activateTargetAfterCreate: template.activateTargetAfterCreate,
+    itemColor: template.itemColor ?? '',
+    colorPerUrl: template.colorPerUrl === true,
   };
 }
 
@@ -197,6 +200,9 @@ export function MultiAccountDialog({ onClose, closing = false, panelRef }: { onC
   const [batchEditorOpen, setBatchEditorOpen] = useState(false);
   /** 主对话框已经由 TopBar 的 presence 控制退场；这里给内层浮窗补上同样的进出场动画 */
   const batchEditorPresence = usePresenceTransition(batchEditorOpen, experience.reduceMotion ? 0 : 200);
+  /** v200: 项目颜色的 hex 输入草稿；认得出才写回设置，避免半截输入把颜色清掉。 */
+  const [colorDraft, setColorDraft] = useState(settings.itemColor ?? '');
+  useEffect(() => { setColorDraft(settings.itemColor ?? ''); }, [settings.itemColor]);
 
   const activeGroup = groups.find((group) => group.id === activeGroupId) ?? groups[0];
   const normalDirectories = useMemo(
@@ -323,6 +329,25 @@ export function MultiAccountDialog({ onClose, closing = false, panelRef }: { onC
     setSelected([]);
   }
 
+  /** v200: 点色块 = 这一批统一用这个颜色；「默认」= 跟随主题。 */
+  function applyItemColorPreset(value: string) {
+    const normalized = normalizeMultiAccountColor(value);
+    updateMultiAccount({ itemColor: normalized, colorPerUrl: false });
+    setColorDraft(normalized);
+  }
+
+  /** 手输了 hex 才走这里：认得出就存，认不出退回当前设置。 */
+  function commitColorDraft() {
+    const raw = colorDraft.trim();
+    const normalized = normalizeMultiAccountColor(raw);
+    if (!normalized) {
+      if (raw) setColorDraft(settings.itemColor ?? '');
+      else applyItemColorPreset('');
+      return;
+    }
+    applyItemColorPreset(normalized);
+  }
+
   function setProfileAlias(target: ProfileTarget, value: string) {
     const current = router.profileOverrides[target.key] ?? {};
     const name = value.trim().slice(0, 120);
@@ -382,6 +407,8 @@ export function MultiAccountDialog({ onClose, closing = false, panelRef }: { onC
       autoFetchIcon: settings.autoFetchIcon,
       pinGenerated: settings.pinGenerated,
       activateTargetAfterCreate: settings.activateTargetAfterCreate,
+      itemColor: settings.itemColor,
+      colorPerUrl: settings.colorPerUrl,
     };
   }
 
@@ -532,7 +559,7 @@ export function MultiAccountDialog({ onClose, closing = false, panelRef }: { onC
         || parsedUrls.entries[0]?.label
         || '多账号批次';
 
-      parsedUrls.entries.forEach((urlEntry) => {
+      parsedUrls.entries.forEach((urlEntry, urlIndex) => {
         const seenNames = new Map<string, number>();
         selectedTargets.forEach((target, index) => {
           if (settings.skipDuplicates && (targetDirectory?.items ?? []).some((item) => sameAssignedTarget(item, urlEntry.url, target))) {
@@ -562,6 +589,9 @@ export function MultiAccountDialog({ onClose, closing = false, panelRef }: { onC
             targetKey: target.key,
           };
           item.pinned = settings.pinGenerated;
+          // v200: 这一批的颜色（统一色 / 按网址轮换）；没选就不写字段，照旧跟随主题。
+          const itemColor = resolveMultiAccountItemColor(settings, urlIndex);
+          if (itemColor) item.color = itemColor;
           const icon = icons.get(urlEntry.url);
           if (icon) item.icon = icon;
           generated.push(item);
@@ -632,6 +662,15 @@ export function MultiAccountDialog({ onClose, closing = false, panelRef }: { onC
               <label>目标方式<select value={settings.targetMode} onChange={(event) => updateMultiAccount({ targetMode: event.target.value as MultiAccountTargetMode })}><option value="current">当前父目录 · 当前子目录</option><option value="selected">当前父目录 · 指定子目录</option><option value="new">当前父目录 · 新建/复用子目录</option></select></label>
               {settings.targetMode === 'selected' && <label>子目录<select value={settings.selectedDirectoryId} onChange={(event) => updateMultiAccount({ selectedDirectoryId: event.target.value })}>{normalDirectories.map((directory) => <option key={directory.id} value={directory.id}>{directory.name}</option>)}</select></label>}
               {settings.targetMode === 'new' && <label>子目录名称<input value={settings.newDirectoryName} onChange={(event) => updateMultiAccount({ newDirectoryName: event.target.value })} /><small>同名普通子目录存在时直接复用。</small></label>}
+              <div className="multi-account-color-block">
+                <div className="multi-account-color-label"><strong>项目颜色</strong><small>{settings.colorPerUrl ? '按网址自动换色' : settings.itemColor ? '这一批统一用所选颜色' : '跟随主题'}</small></div>
+                <div className="multi-account-color-swatches" role="group" aria-label="项目颜色">
+                  <button type="button" title="跟随主题（默认）" aria-label="跟随主题" className={`multi-account-color-swatch is-none ${!settings.itemColor && !settings.colorPerUrl ? 'active' : ''}`} onClick={() => applyItemColorPreset('')}><Ban size={11} /></button>
+                  {MULTI_ACCOUNT_COLOR_PRESETS.map((preset) => <button key={preset.value} type="button" title={preset.label} aria-label={preset.label} className={`multi-account-color-swatch ${!settings.colorPerUrl && settings.itemColor === preset.value ? 'active' : ''}`} style={{ '--swatch-color': preset.value } as CSSProperties} onClick={() => applyItemColorPreset(preset.value)} />)}
+                  <input className="multi-account-color-hex" value={colorDraft} placeholder="#8b5cf6" aria-label="自定义项目颜色" onChange={(event) => setColorDraft(event.target.value)} onBlur={commitColorDraft} onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); commitColorDraft(); } }} />
+                </div>
+              </div>
+              <label className="multi-account-check"><input type="checkbox" checked={settings.colorPerUrl} onChange={(event) => updateMultiAccount({ colorPerUrl: event.target.checked })} /><span><strong>按网址自动换色</strong><small>一个站点一种颜色，同一站点的账号共用；勾上后忽略上面的单色。</small></span></label>
               <label className="multi-account-check"><input type="checkbox" checked={settings.skipDuplicates} onChange={(event) => updateMultiAccount({ skipDuplicates: event.target.checked })} /><span><strong>跳过重复分配</strong><small>同一网址 + 浏览器 + Profile 已存在时不重复生成。</small></span></label>
               <label className="multi-account-check"><input type="checkbox" checked={settings.autoFetchIcon} onChange={(event) => updateMultiAccount({ autoFetchIcon: event.target.checked })} /><span><strong>自动获取网站图标</strong><small>每个不同网址只获取一次，再复用给全部账号。</small></span></label>
               <label className="multi-account-check"><input type="checkbox" checked={settings.pinGenerated} onChange={(event) => updateMultiAccount({ pinGenerated: event.target.checked })} /><span><strong>新项目固定到前面</strong></span></label>

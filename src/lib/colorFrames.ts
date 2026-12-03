@@ -112,6 +112,143 @@ export function resolveColorFrameClusters(entries: ColorFrameEntry[]): ColorFram
   return result;
 }
 
+/**
+ * v259: 成组框的一段矩形（相对定位父级的 offset 坐标）。
+ * 一组在网格里换行时会拆成多段，每段框住一行。
+ */
+export interface ColorClusterSegmentRect {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+/** 差不到 1px 就算同一列：offsetLeft / offsetWidth 取整、UI 缩放都可能带一点误差。 */
+const SEGMENT_COLUMN_TOLERANCE = 1;
+
+/**
+ * v259: 把「同一列里纵向叠着」的框段并成一个高框。
+ *
+ * v166 的通用成组框按 `offsetTop` 逐行拆段 —— 网格里这样是对的（一行一条，跨行也分得清），
+ * 但**单列**布局里每一行就是一个成员，于是每个成员各自被圈了一圈，紧贴着它自己的彩色框，
+ * 看上去就是「每个都套了两层框」。v189 的配置文件列表已经因为同一件事单独写过
+ * 「一组只画一个矩形」的实现，这里把同一条规则补进通用组件：
+ * 左边界和宽度都相同的相邻段 = 同一列，直接并成覆盖整组的一个框。
+ *
+ * 跨列的组（2 列网格里一行两项、下一行一项）宽度不同，仍按行拆开，不会被糊成一个大匣子。
+ */
+export function mergeColumnClusterSegments(
+  segments: ColorClusterSegmentRect[],
+): ColorClusterSegmentRect[] {
+  if (segments.length < 2) return segments.slice();
+  const sorted = segments.slice().sort((a, b) => a.top - b.top || a.left - b.left);
+  const result: ColorClusterSegmentRect[] = [];
+  let runStart = 0;
+  for (let index = 1; index <= sorted.length; index += 1) {
+    const head = sorted[runStart];
+    const next = sorted[index];
+    if (
+      next
+      && Math.abs(next.left - head.left) <= SEGMENT_COLUMN_TOLERANCE
+      && Math.abs(next.width - head.width) <= SEGMENT_COLUMN_TOLERANCE
+    ) continue;
+    const run = sorted.slice(runStart, index);
+    if (run.length === 1) {
+      result.push(run[0]);
+    } else {
+      const left = Math.min(...run.map((segment) => segment.left));
+      const top = Math.min(...run.map((segment) => segment.top));
+      const right = Math.max(...run.map((segment) => segment.left + segment.width));
+      const bottom = Math.max(...run.map((segment) => segment.top + segment.height));
+      result.push({ left, top, width: right - left, height: bottom - top });
+    }
+    runStart = index;
+  }
+  return result;
+}
+
+/**
+ * v260: 把框段的右边界夹进容器的右侧可视边界。
+ *
+ * `pad` 的本意是让描边落进元素之间的缝隙，所以右/下溢出按道理算「滚动内容」。但容器**不横向滚动**时，
+ * 元素本来就顶到 padding box 的右缘，再往外扩 pad 就有 `pad - padding-right` 那么多跑到可视区外，
+ * 描边被 `overflow` 裁掉 —— 单列并成一个大框之后，右边看着就是「没有边」，还会显得框超出了右缘。
+ * 这里只收紧右边界（左边已由 clampInside 夹到 0），不动 top/height：竖向溢出仍属于滚动内容。
+ */
+export function clampClusterSegmentsToWidth(
+  segments: ColorClusterSegmentRect[],
+  maxRight: number,
+): ColorClusterSegmentRect[] {
+  if (!Number.isFinite(maxRight) || maxRight <= 0) return segments.slice();
+  return segments.map((segment) => {
+    const right = Math.min(segment.left + segment.width, maxRight);
+    return { ...segment, width: Math.max(0, right - segment.left) };
+  });
+}
+
+/**
+ * v227: 把一整组（同色相邻）项目按块搬到目标项目的前面 / 后面。
+ *
+ * 抓成组框拖动时用：成员在块内保持原有相对顺序，返回的数组仍是**完整**的显示顺序，
+ * 调用方可以直接交给 `reorderItems`。
+ * 目标本身属于这一组、或目标不在列表里时原样返回，避免把块插回自己身上。
+ */
+export function moveClusterBlock(
+  ids: string[],
+  memberIds: string[],
+  targetId: string,
+  before: boolean,
+): string[] {
+  const memberSet = new Set(memberIds);
+  if (memberSet.has(targetId)) return ids;
+  const block = ids.filter((id) => memberSet.has(id));
+  if (block.length < 2) return ids;
+  const rest = ids.filter((id) => !memberSet.has(id));
+  const targetIndex = rest.indexOf(targetId);
+  if (targetIndex < 0) return ids;
+  const insertIndex = before ? targetIndex : targetIndex + 1;
+  return [...rest.slice(0, insertIndex), ...block, ...rest.slice(insertIndex)];
+}
+
+export interface ClusterDropRect {
+  id: string;
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+/** 使用拖动前的布局，避免补位后的卡片反过来改变鼠标命中的目标。 */
+export function resolveClusterDropTarget(
+  rects: ClusterDropRect[],
+  memberIds: string[],
+  x: number,
+  y: number,
+): { id: string; before: boolean } | null {
+  const members = new Set(memberIds);
+  // 回到原组的位置应恢复原顺序，而不是插入最近的其他卡片。
+  if (rects.some((rect) => members.has(rect.id)
+    && x >= rect.left && x <= rect.left + rect.width
+    && y >= rect.top && y <= rect.top + rect.height)) return null;
+  const candidates = rects.filter((rect) => !members.has(rect.id));
+  const target = candidates.reduce<ClusterDropRect | null>((best, rect) => {
+    const distance = (value: ClusterDropRect) => Math.hypot(
+      Math.max(value.left - x, 0, x - value.left - value.width),
+      Math.max(value.top - y, 0, y - value.top - value.height),
+    );
+    return !best || distance(rect) < distance(best) ? rect : best;
+  }, null);
+  if (!target) return null;
+  const singleColumn = rects.every((rect) => Math.abs(rect.left - rects[0].left) < 1);
+  const aboveOrBelow = y < target.top || y > target.top + target.height;
+  return {
+    id: target.id,
+    before: singleColumn || aboveOrBelow
+      ? y < target.top + target.height / 2
+      : x < target.left + target.width / 2,
+  };
+}
+
 export function clampGroupSize(value: number) {
   if (!Number.isFinite(value)) return 3;
   return Math.max(2, Math.min(6, Math.round(value)));

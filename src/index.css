@@ -2,6 +2,18 @@
 @tailwind components;
 @tailwind utilities;
 
+/* v252: Windows 的系统字体没有国旗字形（🇨🇳 会退化成「CN」两个字母），
+   所以自带一份只含区域指示符的 Noto Color Emoji 子集，专门渲染国旗。
+   unicode-range 只圈 U+1F1E6-1F1FF，其它字符仍走 Inter / 微软雅黑。 */
+@font-face {
+  font-family: 'Yue Flag Emoji';
+  src: url('./assets/fonts/flags.woff2') format('woff2');
+  unicode-range: U+1F1E6-1F1FF;
+  font-display: block;
+  font-weight: 400;
+  font-style: normal;
+}
+
 :root {
   --bg: #ffffff;
   --panel: #f7fafc;
@@ -14,7 +26,7 @@
   --danger: #d64545;
   --shadow: 0 16px 40px rgba(44, 62, 80, 0.14);
   --window-opacity: 0.96;
-  --font-family: Inter, "Microsoft YaHei UI", "Segoe UI", sans-serif;
+  --font-family: "Yue Flag Emoji", Inter, "Microsoft YaHei UI", "Segoe UI", sans-serif;
   --ui-scale: 1;
   --main-ui-scale: 1;
   --settings-ui-scale: 1;
@@ -97,7 +109,8 @@ button {
 .app-shell.edge-docked-left,
 .app-shell.edge-docked-right,
 .app-shell.edge-docked-top {
-  opacity: 0.96;
+  /* Keep the user's window-opacity setting while the main layer is docked. */
+  opacity: var(--window-opacity, 1);
   box-shadow: none;
   background: transparent;
   border-color: transparent;
@@ -749,13 +762,13 @@ input[type="checkbox"]:checked {
 .app-shell.winui3-modern-mode textarea,
 .app-shell.winui3-modern-mode .top-tab,
 .app-shell.winui3-modern-mode .side-tab,
-.app-shell.winui3-modern-mode .settings-nav > button {
+.app-shell.winui3-modern-mode .settings-nav-list > button {
   border-radius: var(--winui3-control-radius);
 }
 
 .app-shell.winui3-modern-mode .icon-button,
 .app-shell.winui3-modern-mode .btn-secondary,
-.app-shell.winui3-modern-mode .settings-nav > button,
+.app-shell.winui3-modern-mode .settings-nav-list > button,
 .app-shell.winui3-modern-mode .top-tab,
 .app-shell.winui3-modern-mode .side-tab {
   background-color: color-mix(in srgb, var(--panel-2) 82%, transparent);
@@ -764,7 +777,7 @@ input[type="checkbox"]:checked {
 
 .app-shell.winui3-modern-mode .icon-button:hover,
 .app-shell.winui3-modern-mode .btn-secondary:hover,
-.app-shell.winui3-modern-mode .settings-nav > button:hover,
+.app-shell.winui3-modern-mode .settings-nav-list > button:hover,
 .app-shell.winui3-modern-mode .top-tab:hover,
 .app-shell.winui3-modern-mode .side-tab:hover,
 .app-shell.winui3-modern-mode .menu-item:hover {
@@ -772,7 +785,7 @@ input[type="checkbox"]:checked {
 }
 
 .app-shell.winui3-modern-mode .btn-primary,
-.app-shell.winui3-modern-mode .settings-nav > button.active,
+.app-shell.winui3-modern-mode .settings-nav-list > button.active,
 .app-shell.winui3-modern-mode .top-tab.active,
 .app-shell.winui3-modern-mode .side-tab.active {
   box-shadow: inset 0 -1px 0 color-mix(in srgb, #000 18%, transparent), 0 1px 2px rgba(0, 0, 0, .08);

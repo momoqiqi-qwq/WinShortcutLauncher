@@ -6,8 +6,10 @@ import { CSS } from '@dnd-kit/utilities';
 import type { BehaviorSettings, DisplaySettings, ImageCardSize, ShortcutItem } from '../../types';
 import { useAppStore } from '../../stores/appStore';
 import { chooseIconResolveCommand, getCachedIcon, isDirectImageSource, resolveIconDataUrl, type IconResolveCommand } from '../../lib/iconCache';
-import { allowImagePreview, clampImageCardSize, resolveImageCardSize, resolveImageCardZoom, stepImageCardZoom } from '../../lib/imageCard';
+import { allowImagePreview, clampImageCardSize, layoutImageCrop, resolveImageCardSize, resolveImageCardZoom, resolveImageCrop, stepImageCardZoom } from '../../lib/imageCard';
 import { clampTextBoxSize, resolveTextBox, textBoxDisplayName } from '../../lib/textBox';
+// v228: 演示模式 —— 文本框正文只显示前 3 位（仅遮罩渲染，不动真实内容）。
+import { maskPresentationText } from '../../lib/presentationMode';
 import type { IconResolveMode, TransferStationSettings } from '../../utils/v16Types';
 import { transferStationFolderDropProps } from './ItemCard.drop-patch';
 import { uiAlert } from '../../lib/uiDialog';
@@ -17,7 +19,12 @@ import { writeTextToClipboard } from '../../lib/clipboardText';
 import { getSystemDoubleClickTimeMs, primeSystemDoubleClickTime } from '../../lib/doubleClickTiming';
 import { showLauncherNotice } from '../../lib/notify';
 import { launchShortcutItem } from '../../lib/launchShortcut';
+// v199: 双击图片卡片 → 启动器内放大预览（可缩放、可框选复制图中文字）。
+import { openImagePreview, updateImagePreviewEntries } from '../../stores/imageViewerStore';
+import { collectDirectoryPreviews, previewableItemsOfDirectory, toPreviewSrc } from '../../lib/imagePreview';
 import { trackActivePointerReset } from '../../lib/pointerResetHub';
+import { RichTextEditor } from '../RichTextEditor';
+import { readRichText, renderRichText, type RichTextValue } from '../../lib/richText';
 
 interface ItemCardProps {
   item: ShortcutItem;
@@ -85,10 +92,14 @@ function FallbackIcon({ type, size }: { type: ShortcutItem['type']; size: number
 
 function ItemCardComponent({ item, selected, display, behavior, transferStation, frameColor, onContextMenu }: ItemCardProps) {
   const selectItem = useAppStore((state) => state.selectItem);
+  const selectItemRange = useAppStore((state) => state.selectItemRange);
+  const setItemSelectionAnchor = useAppStore((state) => state.setItemSelectionAnchor);
   const clearSelection = useAppStore((state) => state.clearSelection);
   const multiSelectMode = useAppStore((state) => state.multiSelectMode);
   const itemTooltipMode = useAppStore((state) => state.experience.itemTooltipMode);
   const showLaunchCountBadge = useAppStore((state) => state.experience.showLaunchCountBadge);
+  // v228: 演示模式从全局设置读，不走 per-directory 的 display 覆盖（那是个全局开关）。
+  const presentationMode = useAppStore((state) => state.display.presentationMode === true);
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: item.id,
     disabled: display.sortMode !== 'custom' || multiSelectMode,
@@ -120,7 +131,8 @@ function ItemCardComponent({ item, selected, display, behavior, transferStation,
   textBoxRef.current = textBox;
   const [textEditing, setTextEditing] = useState(false);
   const textEditorRef = useRef<HTMLDivElement | null>(null);
-  const textBeforeEditRef = useRef('');
+  const textBeforeEditRef = useRef<RichTextValue>({ text: '' });
+  const textEditActiveRef = useRef(false);
   const setCardNodeRef = useCallback((node: HTMLDivElement | null) => {
     cardRef.current = node;
     setNodeRef(node);
@@ -141,12 +153,18 @@ function ItemCardComponent({ item, selected, display, behavior, transferStation,
   const itemIconMode = display.itemIconResolveMode ?? 'auto';
   const singleClickAction = resolveItemClickAction(item.singleClickAction, 'single', behavior.launchMode);
   const doubleClickAction = resolveItemClickAction(item.doubleClickAction, 'double', behavior.launchMode);
-  const singleClickHasAction = singleClickAction !== 'none';
+  // v216: 文本框的单击固定是「复制正文」，所以哪怕动作设置解析成 none 也得按「有单击动作」处理，
+  // 否则 pointerdown 会立刻交给 dnd-kit，一次普通单击就被当成排序起手。
+  const singleClickHasAction = singleClickAction !== 'none' || isTextBox;
   const interactionHint = multiSelectMode
     ? '多选模式：左键选择或取消选择，右键对已选项目执行批量操作'
     : isTextBox
-      ? '双击直接改字；拖边框或四角可以改大小；右键管理'
-      : getItemInteractionHint(item, behavior.launchMode, display.sortMode === 'custom');
+      ? (presentationMode
+        ? '演示模式：正文只显示前 3 位；单击复制正文；拖边框或四角可以改大小；右键管理'
+        : '单击复制正文；双击直接改字；拖边框或四角可以改大小；右键管理')
+      : isImageCard
+        ? '双击放大预览，可在预览里框选复制图中的文字；右键管理'
+        : getItemInteractionHint(item, behavior.launchMode, display.sortMode === 'custom');
   const iconTarget = useMemo(() => {
     const target = getIconResolveTarget(item);
     const rawIcon = target.value;
@@ -176,6 +194,14 @@ function ItemCardComponent({ item, selected, display, behavior, transferStation,
       setIconVisible(true);
     }
   }, [item.id]);
+
+  // v228: 演示模式打开时立刻退出行内编辑 —— 此时卡片里已经是遮罩后的文字，
+  // 继续编辑（或失焦提交）会把「前 3 位…」当成正文写回 item.textBox.text。
+  useEffect(() => {
+    if (!presentationMode || !textEditing) return;
+    textEditActiveRef.current = false;
+    setTextEditing(false);
+  }, [presentationMode, textEditing]);
 
   useEffect(() => {
     const { rawIcon, command } = iconTarget;
@@ -379,6 +405,43 @@ function ItemCardComponent({ item, selected, display, behavior, transferStation,
   // v198: 图片本体的缩放（框不动，只放大/缩小框里的那张图）。
   const effectiveImageZoom = isImageCard ? (liveImageZoom ?? savedImageZoom) : 1;
 
+  // v229: 缩略图框选 —— 卡片只画「框选那块」，并让它铺满卡片。
+  // 盒子尺寸用 ResizeObserver 实测（卡片被拖大拖小时跟着变），图片自然尺寸从 onLoad 拿；
+  // 两者都齐了才算得出布局，缺一个就先按整张图铺，不会画出空白卡片。
+  const imageCrop = isImageCard ? resolveImageCrop(item) : null;
+  const imageCropKey = imageCrop
+    ? `${imageCrop.x},${imageCrop.y},${imageCrop.width},${imageCrop.height}`
+    : '';
+  const imageBoxRef = useRef<HTMLDivElement | null>(null);
+  const [imageBoxSize, setImageBoxSize] = useState<{ width: number; height: number } | null>(null);
+  const [imageNaturalSize, setImageNaturalSize] = useState<{ width: number; height: number } | null>(null);
+
+  // 换图（或路径变了）就重测自然尺寸。
+  useEffect(() => {
+    setImageNaturalSize(null);
+  }, [imageSrc]);
+
+  useEffect(() => {
+    if (!imageBoxRef.current) return;
+    if (!imageCropKey) {
+      setImageBoxSize(null);
+      return;
+    }
+    const element = imageBoxRef.current;
+    const measure = () => {
+      const width = element.clientWidth;
+      const height = element.clientHeight;
+      setImageBoxSize(width > 0 && height > 0 ? { width, height } : null);
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [imageCropKey, effectiveCardSize?.width, effectiveCardSize?.height]);
+
+  const imageCropLayout = imageCrop ? layoutImageCrop(imageCrop, imageNaturalSize, imageBoxSize) : null;
+
   // 拖左边 / 上边时，卡片在 flex 流里的位置不会动，只靠改变宽高会让「被拖的那条边」
   // 往反方向跑。所以边拖边补一个平移量，让那条边始终黏在光标上；松手时平移归零
   // （卡片回到正常流位置，尺寸已经变大，邻居按 flex 重新排列）。
@@ -441,9 +504,14 @@ function ItemCardComponent({ item, selected, display, behavior, transferStation,
   /** v193: 进入行内编辑 —— 双击文本框 / 单击「打开」都走这里。 */
   function beginTextEdit() {
     const box = textBoxRef.current;
-    if (!box || textEditing) return;
+    // v228: 演示模式下卡片上是遮罩后的文字，进去编辑会把「前 3 位…」当成正文存回去。
+    if (!box || textEditing || presentationMode) {
+      if (box && presentationMode) showLauncherNotice('演示模式下不能改字：先到「设置 → 界面」关掉演示模式');
+      return;
+    }
     cancelPendingSingleAction();
-    textBeforeEditRef.current = box.text;
+    textBeforeEditRef.current = { text: box.text, html: box.html };
+    textEditActiveRef.current = true;
     setTextEditing(true);
     window.setTimeout(() => {
       const node = textEditorRef.current;
@@ -464,14 +532,16 @@ function ItemCardComponent({ item, selected, display, behavior, transferStation,
 
   /** 失焦 / Ctrl+Enter：把编辑后的文字落盘。 */
   function commitTextEdit() {
-    if (!textEditing) return;
+    if (!textEditActiveRef.current || presentationMode) return;
+    textEditActiveRef.current = false;
     const node = textEditorRef.current;
-    const nextText = (node?.innerText ?? textBeforeEditRef.current).replace(/\u00a0/g, ' ');
+    const next = node ? readRichText(node) : textBeforeEditRef.current;
+    const nextText = next.text;
     setTextEditing(false);
     const box = textBoxRef.current;
-    if (!box || nextText === box.text) return;
+    if (!box || (nextText === box.text && next.html === box.html)) return;
     updateItem(item.id, {
-      textBox: { ...box, text: nextText.slice(0, 20000) },
+      textBox: { ...box, ...next },
       // 名称还是上一段正文（或新建时的「文本框」）时跟着改，用户自己起过名字就不动它。
       ...(item.name === '文本框' || item.name === textBoxDisplayName(box.text)
         ? { name: textBoxDisplayName(nextText) }
@@ -481,9 +551,24 @@ function ItemCardComponent({ item, selected, display, behavior, transferStation,
 
   function cancelTextEdit() {
     const node = textEditorRef.current;
-    if (node) node.textContent = textBeforeEditRef.current;
+    textEditActiveRef.current = false;
+    if (node) renderRichText(node, textBeforeEditRef.current);
     setTextEditing(false);
     node?.blur();
+  }
+
+  /** v199: 打开图片放大预览。没有 imageSrc 时补一次协议作用域授权，再走 asset 地址。 */
+  async function openPreview() {
+    const path = safeTrim(item.path);
+    if (!path) return;
+    try {
+      openImagePreview({ src: await toPreviewSrc(path), path, name: item.name || '图片', itemId: item.id, crop: resolveImageCrop(item) ?? undefined });
+      // 同目录其它图片稍后补进列表，就能用 ← / → 翻着看
+      const directory = useAppStore.getState().getActiveDirectory();
+      void collectDirectoryPreviews(previewableItemsOfDirectory(directory)).then(updateImagePreviewEntries).catch(() => undefined);
+    } catch (error) {
+      showLauncherNotice(`打不开预览：${String(error)}`);
+    }
   }
 
   async function executeClickAction(action: ResolvedItemClickAction) {
@@ -498,7 +583,9 @@ function ItemCardComponent({ item, selected, display, behavior, transferStation,
     }
     const payload = getItemCopyPayload(item, action);
     if (!payload || !payload.text) {
-      showLauncherNotice('当前项目没有可复制的内容');
+      showLauncherNotice(textBoxRef.current
+        ? '文本框里还没有字：双击写成字之后就能单击复制'
+        : '当前项目没有可复制的内容');
       return;
     }
     try {
@@ -573,8 +660,20 @@ function ItemCardComponent({ item, selected, display, behavior, transferStation,
     // 多选模式只负责切换选中状态，不触发项目原本的单击/双击动作。
     event.stopPropagation();
     if (multiSelectMode) return;
-    // 普通左键同时清掉旧选择，避免残留蓝色状态造成歧义。
-    if (!(event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)) clearSelection();
+    // v254: 与父目录 / 子目录同一套键位 —— Shift 连选、Ctrl 追加选。
+    // pointerup 里带修饰键的按下会被跳过（不启动项目），所以选择在这里落地。
+    if (event.shiftKey && !event.altKey) {
+      selectItemRange(item.id);
+      return;
+    }
+    if ((event.ctrlKey || event.metaKey) && !event.altKey) {
+      selectItem(item.id, true);
+      return;
+    }
+    // 普通左键同时清掉旧选择，避免残留蓝色状态造成歧义；
+    // 但要记住这张卡，下一次 Shift 连选才有起点。
+    clearSelection();
+    setItemSelectionAnchor(item.id);
   }
 
   function handlePointerDown(event: PointerEvent<HTMLDivElement>) {
@@ -641,6 +740,17 @@ function ItemCardComponent({ item, selected, display, behavior, transferStation,
       }
       return;
     }
+    // v216: 文本框单击 = 复制正文（复制走「文本内容」这一路，和右键菜单的「复制」同源），
+    // 双击 = 改字。双击要进编辑，所以单击得等满一个系统双击窗口再复制，
+    // 否则一次双击会先复制一次、再跳进编辑；handleDoubleClick 里会把待复制的那次取消掉。
+    if (textBoxRef.current) {
+      // 正在改字时点卡片空白（内边距）只当失焦保存，不再顺手复制一次。
+      if (event.button !== 0 || modified || dragged || textEditing) return;
+      event.stopPropagation();
+      scheduleSingleAction('copy-path');
+      return;
+    }
+
     if (event.button !== 0 || modified || dragged || singleClickAction === 'none') return;
     event.stopPropagation();
 
@@ -667,9 +777,15 @@ function ItemCardComponent({ item, selected, display, behavior, transferStation,
     if (multiSelectMode) return;
     const modified = event.ctrlKey || event.metaKey || event.shiftKey || event.altKey;
     if (event.button !== 0 || modified || isDragging) return;
-    // 文本框：双击就是改字，不受单击/双击动作设置影响。
+    // 文本框：双击就是改字，不受单击/双击动作设置影响（单击则由上面那条走「复制正文」）。
     if (textBoxRef.current) {
       beginTextEdit();
+      return;
+    }
+    // v199: 图片卡片双击固定进放大预览，不再交给「双击动作」设置 ——
+    // 看图 / 取字是这个操作唯一的意图，用系统看图程序可以从右键菜单走。
+    if (isImageCard) {
+      void openPreview();
       return;
     }
     if (doubleClickAction === 'none') return;
@@ -684,10 +800,24 @@ function ItemCardComponent({ item, selected, display, behavior, transferStation,
     } else if (event.ctrlKey || event.metaKey) {
       selectItem(item.id, true);
     } else {
-      selectItem(item.id, false);
+      // v254: 右键落在多选集合里就保持整组不动（资源管理器口径），否则收敛到这一张。
+      const picked = useAppStore.getState().selectedItemIds;
+      if (!(selected && picked.length > 1)) selectItem(item.id, false);
     }
     onContextMenu(item.id, event.clientX, event.clientY);
   }
+
+  // v228: 演示模式下，悬浮提示和 aria-label 也不能漏正文 ——
+  // 文本框项目的 item.name 本身就是「正文首行（最多 24 字）」，得一起遮。
+  const presentationLabel = isTextBox && presentationMode && textBox
+    ? (maskPresentationText(textBox.text) || '文本框')
+    : item.name;
+  const cardTooltip = isTextBox && presentationMode && textBox && itemTooltipMode !== 'off'
+    ? [
+      presentationLabel,
+      itemTooltipMode === 'details' && (item.launchCount ?? 0) > 0 ? `启动次数：${item.launchCount}` : ''
+    ].filter(Boolean).join('\n')
+    : buildItemTooltip(item, itemTooltipMode);
 
   return (
     <div
@@ -695,13 +825,13 @@ function ItemCardComponent({ item, selected, display, behavior, transferStation,
       style={style}
       className={`item-card ${selected ? 'selected' : ''} ${isDragging ? 'dragging' : ''} ${item.pinned ? 'pinned' : ''} ${multiSelectMode ? 'multi-select-item' : ''} ${display.showFullItemName ? 'full-item-name' : ''} ${frameColor ? 'has-custom-color' : ''} ${isImageCard ? 'image-card' : ''} ${cardResize ? 'image-card-resizing' : ''} ${isTextBox ? 'text-card' : ''} ${textEditing ? 'text-card-editing' : ''} ${cardResize?.kind === 'text' ? 'text-card-resizing' : ''}`}
       title={[
-        buildItemTooltip(item, itemTooltipMode),
+        cardTooltip,
         interactionHint,
         isImageCard ? '拖拽卡片边框或四角可以调整卡片大小；Ctrl + 滚轮（或双指捏合）只缩放框里的图片，框不动' : ''
       ].filter(Boolean).join('\n')}
       data-item-id={item.id}
       aria-selected={selected}
-      aria-label={`${item.name}，${interactionHint}`}
+      aria-label={`${presentationLabel}，${interactionHint}`}
       data-launch-mode={behavior.launchMode}
       {...attributes}
       {...listeners}
@@ -743,15 +873,17 @@ function ItemCardComponent({ item, selected, display, behavior, transferStation,
         <span className="image-card-zoom-badge" aria-hidden>{Math.round(effectiveImageZoom * 100)}%</span>
       )}
       {isTextBox && textBox ? (
-        <div
+        <RichTextEditor
           ref={textEditorRef}
           className="text-card-body"
+          value={presentationMode ? { text: maskPresentationText(textBox.text) } : textBox}
           style={{ fontSize: textBox.fontSize ?? 15, textAlign: textBox.align ?? 'left' }}
-          contentEditable={textEditing}
-          suppressContentEditableWarning
-          spellCheck={false}
+          editable={textEditing && !presentationMode}
           onPointerDown={(event) => { if (textEditing) event.stopPropagation(); }}
-          onClick={(event) => { if (textEditing) event.stopPropagation(); }}
+          onClick={(event) => {
+            if ((event.target as HTMLElement).closest('a')) event.preventDefault();
+            if (textEditing) event.stopPropagation();
+          }}
           onBlur={commitTextEdit}
           onKeyDown={(event) => {
             if (event.key === 'Escape') {
@@ -766,25 +898,40 @@ function ItemCardComponent({ item, selected, display, behavior, transferStation,
               commitTextEdit();
             }
           }}
-        >
-          {textBox.text}
-        </div>
+        />
       ) : (
         <div className="item-edit-name">
           {isImageCard ? (
-            <div className="item-icon item-image-box">
+            <div className="item-icon item-image-box" ref={imageBoxRef}>
               {imageSrc
                 ? (
                   <img
-                    className={`item-image-photo ${effectiveImageZoom !== 1 ? 'image-card-zoomed' : ''}`}
+                    className={`item-image-photo ${effectiveImageZoom !== 1 && !imageCropLayout ? 'image-card-zoomed' : ''} ${imageCropLayout ? 'image-card-cropped' : ''}`}
                     src={imageSrc}
                     alt=""
                     draggable={false}
                     loading="lazy"
                     decoding="async"
-                    style={{
-                      objectFit: item.imageFit === 'contain' ? 'contain' : 'cover',
-                      ...(effectiveImageZoom !== 1 ? { transform: `scale(${effectiveImageZoom})` } : {})
+                    style={imageCropLayout
+                      // v229: 框选缩略图 —— 位置尺寸都是 layoutImageCrop 算好的 px，
+                      // object-fit 不参与（宽高比已经和原图一致，fill 不会变形）。
+                      ? {
+                        width: `${imageCropLayout.width}px`,
+                        height: `${imageCropLayout.height}px`,
+                        left: `${imageCropLayout.left}px`,
+                        top: `${imageCropLayout.top}px`,
+                        objectFit: 'fill' as const
+                      }
+                      : {
+                        objectFit: item.imageFit === 'contain' ? 'contain' as const : 'cover' as const,
+                        ...(effectiveImageZoom !== 1 ? { transform: `scale(${effectiveImageZoom})` } : {})
+                      }}
+                    onLoad={(event) => {
+                      if (imageCropLayout) return;
+                      const { naturalWidth, naturalHeight } = event.currentTarget;
+                      if (naturalWidth > 0 && naturalHeight > 0) {
+                        setImageNaturalSize({ width: naturalWidth, height: naturalHeight });
+                      }
                     }}
                     onError={() => setImageSrc(null)}
                   />

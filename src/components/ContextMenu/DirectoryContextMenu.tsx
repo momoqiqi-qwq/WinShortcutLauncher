@@ -1,3 +1,4 @@
+import { COLOR_PRESETS } from '../../lib/colorPresets';
 import { invoke } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
 import { ChevronRight, ClipboardPaste, Copy, Eraser, FolderInput, FolderOpen, FolderSymlink, Link2, Merge, Palette, Pencil, RefreshCw, Repeat2, RotateCcw, MonitorOff, Scissors, StickyNote, Trash2, Type, Unlink } from 'lucide-react';
@@ -13,20 +14,10 @@ import { getStartMenuFolder } from '../../lib/startMenu';
 import { getMappedPath, isMappedDirectory, mappedFolderLabel, validateMappedFolder } from '../../lib/mappedFolder';
 import { getHtmlPath, htmlFolderLabel, isHtmlDirectory, validateHtmlFolder } from '../../lib/htmlFolder';
 import { uiPickLinkSource } from '../../lib/linkSourcePicker';
-import { describeLinkSource, isSameProfileLink } from '../../lib/directoryLinks';
+import { describeLinkSource, parseMirroredDirectoryId } from '../../lib/directoryLinks';
 import { getActiveConfigProfileId } from '../../lib/configProfiles';
+import { locateLinkSource } from '../../lib/linkLocate';
 
-// v147: 与父目录背景色共用同一套色板，保证三处（父目录/子目录/项目）观感一致。
-const DIRECTORY_COLOR_PRESETS = [
-  { label: '默认', value: '' },
-  { label: '琥珀', value: '#f59e0b' },
-  { label: '青绿', value: '#10b981' },
-  { label: '天蓝', value: '#0ea5e9' },
-  { label: '紫色', value: '#8b5cf6' },
-  { label: '玫红', value: '#ec4899' },
-  { label: '珊瑚', value: '#f97316' },
-  { label: '石墨', value: '#64748b' },
-] as const;
 
 interface DirectoryContextMenuProps {
   menu: Extract<ContextMenuState, { kind: 'directory' }>;
@@ -64,10 +55,9 @@ export function DirectoryContextMenu({ menu, onClose }: DirectoryContextMenuProp
   const resetHtmlCardSizes = useAppStore((state) => state.resetHtmlCardSizes);
   const htmlError = useAppStore((state) => state.htmlError);
   const syncLinks = useAppStore((state) => state.syncLinks);
+  const clearDirectoryLinkName = useAppStore((state) => state.clearDirectoryLinkName);
   const setLinkedSource = useAppStore((state) => state.setLinkedSource);
   const detachLink = useAppStore((state) => state.detachLink);
-  const setActiveGroup = useAppStore((state) => state.setActiveGroup);
-  const setActiveDirectory = useAppStore((state) => state.setActiveDirectory);
   const hiddenItems = new Set(experience.directoryContextMenuHiddenItems ?? []);
   const show = (id: import('../../types').DirectoryContextMenuItemId) => !hiddenItems.has(id);
   const { ref, style, submenuClassName } = useSmartMenuPosition(menu.x, menu.y, 8, 260);
@@ -79,7 +69,7 @@ export function DirectoryContextMenu({ menu, onClose }: DirectoryContextMenuProp
   const currentGroup = group;
   const currentDirectory = directory;
   const currentKind = currentDirectory.kind ?? 'normal';
-  const isStartMenu = currentKind === 'startMenu';
+  const isStartMenu = currentKind === 'startMenu' || currentDirectory.linkKind === 'startMenu';
   const isMapped = isMappedDirectory(currentDirectory);
   const mappedRoot = isMapped ? getMappedPath(currentDirectory) : '';
   const isHtml = isHtmlDirectory(currentDirectory);
@@ -97,6 +87,17 @@ export function DirectoryContextMenu({ menu, onClose }: DirectoryContextMenuProp
   const canSwitchToNormal = currentKind === 'notes';
   const copiedDirectory = navigationClipboard?.kind === 'directory' ? navigationClipboard.directory : null;
   const canPasteDirectory = Boolean(copiedDirectory && canPasteDirectoryIntoGroup(copiedDirectory, currentGroup));
+  // v182: 链接子目录 / 链接父目录里镜像出来的子目录，名字是「可以自己起」的显示名。
+  const mirroredParts = parseMirroredDirectoryId(currentDirectory.id);
+  const isLinkedNameEditable = isLinked || Boolean(mirroredParts);
+  const hasLinkNameOverride = isLinked
+    ? Boolean(currentDirectory.linkNameOverride)
+    : Boolean(mirroredParts && currentGroup.linkDirectoryNames?.[mirroredParts.sourceDirectoryId]);
+  const renameTitle = isLinkedNameEditable
+    ? '只改启动器里的显示名称，源子目录仍是原来的名字'
+    : isStartMenu
+      ? '只改启动器里的显示名称，不会重命名系统快捷方式'
+      : undefined;
 
   async function refreshLink() {
     await syncLinks();
@@ -114,25 +115,36 @@ export function DirectoryContextMenu({ menu, onClose }: DirectoryContextMenuProp
     onClose();
   }
 
-  function locateLink() {
+  // v184: 同配置直接就位；跨配置先确认，再切到源配置并跳到源子目录。
+  async function locateLink() {
     if (!linkRef) { onClose(); return; }
-    const activeId = getActiveConfigProfileId() ?? '';
-    if (!isSameProfileLink(linkRef, activeId)) {
-      showLauncherNotice(`源子目录在配置「${linkRef.profileName || '其他配置'}」里，切换过去才能定位`);
-      onClose();
-      return;
-    }
-    const sourceGroup = groups.find((entry) => entry.id === linkRef.groupId);
-    if (!sourceGroup) {
-      showLauncherNotice('链接源已被删除，可更换链接源或解除链接');
-      onClose();
-      return;
-    }
-    setActiveGroup(sourceGroup.id);
-    if (linkRef.directoryId && sourceGroup.directories.some((dir) => dir.id === linkRef.directoryId)) {
-      setActiveDirectory(linkRef.directoryId);
-    }
+    const ref = linkRef;
     onClose();
+    const activeId = getActiveConfigProfileId() ?? '';
+    if (ref.profileId && ref.profileId !== activeId) {
+      const confirmed = await uiConfirm(`源子目录在配置「${ref.profileName || '其他配置'}」里，切换到该配置并直接定位过去吗？`);
+      if (!confirmed) return;
+    }
+    const result = await locateLinkSource(ref);
+    if (result.ok) {
+      if (result.directoryMissing) {
+        showLauncherNotice('链接的源子目录已被删除，已定位到它原来所在的父目录');
+        return;
+      }
+      if (result.switchedProfile) {
+        showLauncherNotice(`已切换到配置「${result.profileName || '其他配置'}」，并定位到源子目录`);
+      }
+      return;
+    }
+    if (result.reason === 'source-profile-missing') {
+      showLauncherNotice('源配置已不存在，可更换链接源或解除链接');
+      return;
+    }
+    if (result.reason === 'switch-failed') {
+      showLauncherNotice(`切换到源配置失败：${result.message || '未知原因'}`);
+      return;
+    }
+    showLauncherNotice('链接源已被删除，可更换链接源或解除链接');
   }
 
   async function removeLink() {
@@ -147,6 +159,14 @@ export function DirectoryContextMenu({ menu, onClose }: DirectoryContextMenuProp
   async function rename() {
     const next = await uiPrompt('子目录名称', currentDirectory.name);
     if (next?.trim()) renameDirectory(currentDirectory.id, next.trim());
+    onClose();
+  }
+
+  /** v182: 丢掉显示名覆盖，名字重新跟着源目录走（源目录那边从来没被改过）。 */
+  async function resetLinkName() {
+    clearDirectoryLinkName(currentDirectory.id);
+    await syncLinks();
+    showLauncherNotice('已恢复跟随源名称');
     onClose();
   }
 
@@ -445,25 +465,26 @@ export function DirectoryContextMenu({ menu, onClose }: DirectoryContextMenuProp
       {showStartMenuSection && (showMappedSection || showHtmlSection || showManageSection || showDangerSection) && <div className="menu-separator" />}
       {show('refreshMappedFolder') && isMapped && <div className="menu-item" title={mappedError[currentDirectory.id] || mappedRoot || undefined} onMouseEnter={() => setOpenSubmenu(null)} onClick={() => void refreshMappedFolderItems()}><span>刷新映射文件夹</span><RefreshCw size={15} /></div>}
       {show('openMappedFolder') && isMapped && <div className="menu-item" title={mappedRoot || undefined} onMouseEnter={() => setOpenSubmenu(null)} onClick={() => void openMappedFolder()}><span>打开映射文件夹</span><FolderOpen size={15} /></div>}
-      {show('changeMappedFolder') && isMapped && <div className="menu-item" title={mappedRoot || '还没有选择文件夹'} onMouseEnter={() => setOpenSubmenu(null)} onClick={() => void changeMappedFolder()}><span>重新选择文件夹</span><FolderSymlink size={15} /></div>}
+      {show('changeMappedFolder') && isMapped && !isLinked && <div className="menu-item" title={mappedRoot || '还没有选择文件夹'} onMouseEnter={() => setOpenSubmenu(null)} onClick={() => void changeMappedFolder()}><span>重新选择文件夹</span><FolderSymlink size={15} /></div>}
       {show('refreshHtmlFolder') && isHtml && <div className="menu-item" title={htmlError[currentDirectory.id] || htmlRoot || undefined} onMouseEnter={() => setOpenSubmenu(null)} onClick={() => void refreshHtmlFolderItems()}><span>刷新 HTML 页面</span><RefreshCw size={15} /></div>}
       {show('openHtmlFolder') && isHtml && <div className="menu-item" title={htmlRoot || undefined} onMouseEnter={() => setOpenSubmenu(null)} onClick={() => void openHtmlFolder()}><span>打开 HTML 文件夹</span><FolderOpen size={15} /></div>}
-      {show('changeHtmlFolder') && isHtml && <div className="menu-item" title={htmlRoot || '还没有选择文件夹'} onMouseEnter={() => setOpenSubmenu(null)} onClick={() => void changeHtmlFolder()}><span>重新选择文件夹</span><FolderSymlink size={15} /></div>}
+      {show('changeHtmlFolder') && isHtml && !isLinked && <div className="menu-item" title={htmlRoot || '还没有选择文件夹'} onMouseEnter={() => setOpenSubmenu(null)} onClick={() => void changeHtmlFolder()}><span>重新选择文件夹</span><FolderSymlink size={15} /></div>}
       {show('toggleHtmlPreview') && isHtml && <div className="menu-item" title="关掉预览可以省下每个卡片一个 WebView 的开销" onMouseEnter={() => setOpenSubmenu(null)} onClick={toggleHtmlPreview}><span>{(currentDirectory.htmlView?.preview ?? true) ? '关闭首页预览' : '打开首页预览'}</span><MonitorOff size={15} /></div>}
       {show('resetHtmlCardSizes') && isHtml && <div className="menu-item" onMouseEnter={() => setOpenSubmenu(null)} onClick={resetHtmlCardSize}><span>卡片恢复默认大小</span><RotateCcw size={15} /></div>}
       {(showMappedSection || showHtmlSection) && (showManageSection || showDangerSection) && <div className="menu-separator" />}
       {isLinked && (show('linkRefresh') || show('linkRetarget') || show('linkLocate') || show('linkDetach')) && <div className="menu-separator" />}
       {isLinked && show('linkRefresh') && <div className="menu-item" onMouseEnter={() => setOpenSubmenu(null)} onClick={() => void refreshLink()}><span>立即同步链接</span><RefreshCw size={15} /></div>}
       {isLinked && show('linkRetarget') && <div className="menu-item" title={linkRef ? describeLinkSource(linkRef, { groups, activeProfileId: getActiveConfigProfileId() ?? '' }) : undefined} onMouseEnter={() => setOpenSubmenu(null)} onClick={() => void retargetLink()}><span>更换链接源…</span><Link2 size={15} /></div>}
-      {isLinked && show('linkLocate') && <div className="menu-item" onMouseEnter={() => setOpenSubmenu(null)} onClick={locateLink}><span>定位到源子目录</span><FolderInput size={15} /></div>}
+      {isLinked && show('linkLocate') && <div className="menu-item" onMouseEnter={() => setOpenSubmenu(null)} onClick={() => void locateLink()}><span>定位到源子目录</span><FolderInput size={15} /></div>}
       {isLinked && show('linkDetach') && <div className="menu-item" onMouseEnter={() => setOpenSubmenu(null)} onClick={() => void removeLink()}><span>解除链接</span><Unlink size={15} /></div>}
       {isLinked && linkRef && <div className="menu-empty-hint">链接自：{describeLinkSource(linkRef, { groups, activeProfileId: getActiveConfigProfileId() ?? '' })}（内容自动同步）</div>}
-      {show('rename') && <div className="menu-item" title={isStartMenu ? '只改启动器里的显示名称，不会重命名系统快捷方式' : undefined} onMouseEnter={() => setOpenSubmenu(null)} onClick={() => void rename()}><span>重命名子目录</span><Pencil size={15} /></div>}
+      {show('rename') && <div className="menu-item" title={renameTitle} onMouseEnter={() => setOpenSubmenu(null)} onClick={() => void rename()}><span>重命名子目录</span><Pencil size={15} /></div>}
+      {show('rename') && show('linkResetName') && hasLinkNameOverride && <div className="menu-item" title="名字重新跟着源子目录走（源那边一直没被改过）" onMouseEnter={() => setOpenSubmenu(null)} onClick={() => void resetLinkName()}><span>跟随源名称</span><RotateCcw size={15} /></div>}
       {show('color') && <div className="menu-item with-submenu" onMouseEnter={() => setOpenSubmenu('color')} onClick={() => setOpenSubmenu((value) => value === 'color' ? null : 'color')}>
         <span>子目录背景色</span><ChevronRight size={14} />
         {openSubmenu === 'color' && (
-          <div className="menu-surface directory-submenu small-submenu">
-            {DIRECTORY_COLOR_PRESETS.map((preset) => (
+          <div className="menu-surface directory-submenu small-submenu color-preset-submenu">
+            {COLOR_PRESETS.map((preset) => (
               <div
                 className="menu-item"
                 key={preset.label}

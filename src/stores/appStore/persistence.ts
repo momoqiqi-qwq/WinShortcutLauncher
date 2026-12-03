@@ -8,7 +8,7 @@ import {
   DEFAULT_GLOBAL_SEARCH_SETTINGS,
   DEFAULT_TRANSFER_STATION_SETTINGS,
 } from '../../utils/v16Types';
-import { cloneConfig, defaultAutoSave, defaultWindowState } from './defaults';
+import { cloneConfig, defaultAutoSave, defaultGitHubBackup, defaultWindowState } from './defaults';
 import {
   getFirstDirectory,
   normalizeBehavior,
@@ -18,6 +18,7 @@ import {
   normalizeMultiAccountSettings,
   normalizeNoteSettings,
   normalizeRainbow,
+  normalizeWindowOpacity,
 } from './normalizers';
 import type { AppState } from './types';
 
@@ -176,6 +177,8 @@ export function restorePersistedState(savedValue: unknown, current?: AppState) {
   const savedWindowState = asRecord(saved.windowState);
   const currentAutoSave = asRecord(current?.autoSave);
   const savedAutoSave = asRecord(saved.autoSave);
+  const currentGitHubBackup = asRecord(current?.githubBackup);
+  const savedGitHubBackup = asRecord(saved.githubBackup);
   const currentGlobalSearch = asRecord(current?.globalSearch);
   const savedGlobalSearch = asRecord(saved.globalSearch);
   const currentTransferStation = asRecord(current?.transferStation);
@@ -191,8 +194,18 @@ export function restorePersistedState(savedValue: unknown, current?: AppState) {
     behavior,
     browserRouter: normalizeBrowserRouter(browserRouterSource, asRecord(saved.behavior ?? current?.behavior).urlOpenMode),
     multiAccount: normalizeMultiAccountSettings(saved.multiAccount ?? current?.multiAccount),
-    windowState: { ...defaultWindowState, ...currentWindowState, ...savedWindowState, edgeAutoHide: behavior.edgeAutoHide },
+    windowState: {
+      ...defaultWindowState,
+      ...currentWindowState,
+      ...savedWindowState,
+      opacity: normalizeWindowOpacity(
+        savedWindowState.opacity ?? currentWindowState.opacity,
+        defaultWindowState.opacity,
+      ),
+      edgeAutoHide: behavior.edgeAutoHide,
+    },
     autoSave: { ...defaultAutoSave, ...currentAutoSave, ...savedAutoSave },
+    githubBackup: { ...defaultGitHubBackup, ...currentGitHubBackup, ...savedGitHubBackup },
     transferItems: Array.isArray(saved.transferItems)
       ? saved.transferItems
       : Array.isArray(current?.transferItems) ? current.transferItems : [],
@@ -219,6 +232,8 @@ export function restorePersistedState(savedValue: unknown, current?: AppState) {
     activeDirectoryId: remembered.directoryId,
     selectedItemIds: [],
     multiSelectMode: false,
+    itemSelectionAnchor: null,
+    itemViewOrder: [],
     selectedNavTarget: null,
     settingsOpen: false,
   };
@@ -240,6 +255,7 @@ export const appPersistOptions = {
     multiAccount: state.multiAccount,
     windowState: state.windowState,
     autoSave: state.autoSave,
+    githubBackup: state.githubBackup,
     transferItems: state.transferItems,
     imageBrowserItems: state.imageBrowserItems,
     globalSearch: state.globalSearch,

@@ -4,16 +4,23 @@ mod commands;
 mod edge_dock;
 mod edge_dock_native;
 mod exe_pick;
+mod extension_install;
 mod icon;
 #[cfg(target_os = "windows")]
 mod icon_native;
 mod legacy_import;
+mod link_hub;
 mod process_integrity;
 #[cfg(target_os = "windows")]
 mod native_browser_drop;
 mod folder_mirror;
+mod github_backup;
 mod html_folder;
 mod image_card;
+mod image_ocr;
+mod quicker_ocr;
+pub mod ppocr;
+mod ppocr_high;
 mod mapped_folder;
 mod start_menu;
 mod transfer_station;
@@ -30,7 +37,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use tauri::{
-  menu::{Menu, MenuItem},
+  menu::{Menu, MenuItem, PredefinedMenuItem},
   tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
   Emitter, Manager, PhysicalPosition, PhysicalSize, RunEvent, WindowEvent,
 };
@@ -338,10 +345,33 @@ pub fn run() {
     .setup(|app| {
       window_persistence::initialize(app)?;
 
+      // v221: 托盘右键菜单最上方显示当前版本。整行是禁用项 —— 灰色、点不动，
+      // 只当版本标识用。版本号取自 tauri.conf.json（构建时注入，与 package.json 同步）。
+      let version_item = MenuItem::with_id(
+        app,
+        "version",
+        format!("Yue launcher v{}", app.package_info().version),
+        false,
+        None::<&str>,
+      )?;
+      let version_separator = PredefinedMenuItem::separator(app)?;
+
       let show_item = MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>)?;
       let hide_item = MenuItem::with_id(app, "hide", "隐藏到托盘", true, None::<&str>)?;
+      // v206: 托盘菜单加了「重启」。改完设置/换了版本又不想去任务管理器找进程时用这个。
+      let restart_item = MenuItem::with_id(app, "restart", "重启", true, None::<&str>)?;
       let quit_item = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
-      let tray_menu = Menu::with_items(app, &[&show_item, &hide_item, &quit_item])?;
+      let tray_menu = Menu::with_items(
+        app,
+        &[
+          &version_item,
+          &version_separator,
+          &show_item,
+          &hide_item,
+          &restart_item,
+          &quit_item,
+        ],
+      )?;
 
       let mut tray = TrayIconBuilder::new()
         .tooltip("Yue launcher")
@@ -350,6 +380,9 @@ pub fn run() {
         .on_menu_event(|app, event| match event.id.as_ref() {
           "show" => show_main_window(app),
           "hide" => hide_main_window(app),
+          // Tauri 自带的重启：先跑退出前的清理（窗口状态、托盘图标、资源表），
+          // 再 spawn 一个新的自己并退出 —— 不是「退出 + 让用户再点一次」。
+          "restart" => app.restart(),
           "quit" => app.exit(0),
           _ => {}
         })
@@ -389,6 +422,9 @@ pub fn run() {
       // v172: 「添加EXE」拖动拾取的运行时状态（当前代号 + 停止旗标）。
       app.manage(exe_pick::ExePickState::default());
       window_persistence::show_main_window_after_restore(app.handle());
+      // v260: 扩展「Yue Link Drop」的接收端，本地 127.0.0.1:8790。
+      // 端口被占也只在面板里报错，不影响启动。
+      let _link_drop = link_hub::start(app.handle().clone());
       #[cfg(target_os = "windows")]
       match native_browser_drop::install(app.handle()) {
         Ok(count) => println!("[native-browser-drop] registered {count} Windows OLE drop targets"),
@@ -437,10 +473,23 @@ pub fn run() {
       html_folder::copy_html_into_folder,
       html_folder::html_folder_signature,
       html_folder::allow_html_preview,
+      html_folder::trash_html_page,
       image_card::allow_image_preview,
+      image_ocr::ocr_image,
+      image_ocr::ocr_image_builtin,
+      image_ocr::ocr_image_high,
+      quicker_ocr::quicker_ocr,
+      quicker_ocr::quicker_action,
+      quicker_ocr::quicker_ocr_probe,
       html_folder::open_html_folder_location,
       commands::save_config,
       commands::load_config,
+      github_backup::github_backup_connect,
+      github_backup::github_backup_create_repository,
+      github_backup::github_backup_save,
+      github_backup::github_backup_list,
+      github_backup::github_backup_restore,
+      github_backup::github_backup_disconnect,
       commands::get_file_info,
       commands::read_url_shortcut,
       website_metadata::fetch_website_favicon,
@@ -457,6 +506,20 @@ pub fn run() {
       icon::get_file_icon,
       icon::read_icon_as_data_url,
       legacy_import::import_legacy_db_config,
+      link_hub::link_drop_state,
+      link_hub::link_drop_mark_read,
+      link_hub::link_drop_mark_all_read,
+      link_hub::link_drop_remove,
+      link_hub::link_drop_clear,
+    link_hub::link_drop_set_targets,
+    link_hub::link_drop_mark_landed,
+    extension_install::link_drop_extension_status,
+    extension_install::link_drop_extension_prepare,
+    extension_install::link_drop_extension_open_page,
+    extension_install::link_drop_extension_open_folder,
+    extension_install::link_drop_extension_policy_status,
+    extension_install::link_drop_extension_policy_apply,
+    extension_install::link_drop_extension_policy_remove,
       transfer_station::copy_transfer_paths_to_folder,
       transfer_station::get_path_kind,
       edge_dock::edge_animate_window,
@@ -480,8 +543,17 @@ pub fn run() {
     .expect("error while building tauri application");
 
   app.run(|app_handle, event| {
-    if let RunEvent::Exit = event {
-      window_persistence::save_automatic_state_on_exit(app_handle);
+    match event {
+      // Give the frontend one last asynchronous-save opportunity before a normal app exit.
+      // The periodic/change-triggered writer remains the shutdown fallback for Windows session
+      // termination, where tao may terminate directly from WM_ENDSESSION.
+      RunEvent::ExitRequested { .. } => {
+        let _ = app_handle.emit("yue-exit-requested", ());
+      }
+      RunEvent::Exit => {
+        window_persistence::save_automatic_state_on_exit(app_handle);
+      }
+      _ => {}
     }
   });
 }

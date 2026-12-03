@@ -1,6 +1,7 @@
 import type { CSSProperties } from 'react';
 import { MORE_THEMES, installThemePreset } from '../../themes/moreThemes';
 import { useAppStore } from '../../stores/appStore';
+import { normalizeWindowOpacity } from '../../stores/appStore/normalizers';
 import type { ThemePreset } from '../../utils/v16Types';
 import './ThemeGallerySection.css';
 
@@ -40,7 +41,7 @@ function ThemeMockup({ vars }: { vars: Record<string, string> }) {
 }
 
 export function ThemeGallerySection({ currentTheme, onSelectTheme }: Props) {
-  const opacity = useAppStore((state) => state.windowState.opacity);
+  const opacity = normalizeWindowOpacity(useAppStore((state) => state.windowState.opacity));
   const updateWindowState = useAppStore((state) => state.updateWindowState);
 
   return (
@@ -54,7 +55,7 @@ export function ThemeGallerySection({ currentTheme, onSelectTheme }: Props) {
           max={1}
           step={0.01}
           value={opacity}
-          onChange={(event) => updateWindowState({ opacity: Number(event.target.value) })}
+          onChange={(event) => updateWindowState({ opacity: normalizeWindowOpacity(event.target.value, opacity) })}
         />
       </div>
       <div className="theme-gallery">

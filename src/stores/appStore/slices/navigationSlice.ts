@@ -8,7 +8,9 @@ import {
   snapshotGroup,
 } from '../../../lib/navigationClipboard';
 import type { Directory, Group } from '../../../types';
-import { clampCardSize } from '../../../lib/htmlFolder';
+import { clampCardSize, isHtmlDirectory, normalizeHtmlOrder } from '../../../lib/htmlFolder';
+import { parseMirroredDirectoryId } from '../../../lib/directoryLinks';
+import { navAnchorKey, parseNavAnchor, rangeIds, toggleId } from '../../../lib/navSelection';
 import { getFirstDirectory, normalizeGroups } from '../normalizers';
 import type { AppSliceCreator, NavigationActions } from '../types';
 
@@ -42,22 +44,112 @@ export const createNavigationSlice: AppSliceCreator<NavigationActions> = (set, g
   setSettingsOpen: (settingsOpen) => set({ settingsOpen }),
   setActiveGroup: (groupId) => set((state) => {
     const group = state.groups.find((item) => item.id === groupId);
+    const directoryId = group?.directories.slice().sort(byOrder)[0]?.id ?? state.activeDirectoryId;
     return {
       activeGroupId: groupId,
-      activeDirectoryId: group?.directories.slice().sort(byOrder)[0]?.id ?? state.activeDirectoryId,
+      activeDirectoryId: directoryId,
+      // v253: 程序切换（搜索跳转、新建目录等）一律把导航多选收回单项。
+      selectedGroupIds: [groupId],
+      selectedDirectoryIds: [directoryId],
+      navSelectionAnchor: navAnchorKey('group', groupId),
       selectedItemIds: [],
       multiSelectMode: false,
       selectedNavTarget: { kind: 'group', id: groupId },
     };
   }),
-  setActiveDirectory: (directoryId) => set({
-    activeDirectoryId: directoryId,
-    selectedItemIds: [],
-    multiSelectMode: false,
-    selectedNavTarget: { kind: 'directory', id: directoryId },
+  setActiveDirectory: (directoryId) => set((state) => {
+    const group = state.groups.find((item) => item.directories.some((dir) => dir.id === directoryId));
+    return {
+      activeDirectoryId: directoryId,
+      selectedGroupIds: group ? [group.id] : [state.activeGroupId],
+      selectedDirectoryIds: [directoryId],
+      navSelectionAnchor: navAnchorKey('directory', directoryId),
+      selectedItemIds: [],
+      multiSelectMode: false,
+      selectedNavTarget: { kind: 'directory', id: directoryId },
+    };
   }),
+  // v253: 导航多选 —— 只维护「选中集合」，当前显示的内容依旧由 activeGroupId / activeDirectoryId 决定。
+  selectGroup: (groupId, mode = 'single') => set((state) => {
+    const group = state.groups.find((item) => item.id === groupId);
+    const firstDirectoryId = group?.directories.slice().sort(byOrder)[0]?.id ?? state.activeDirectoryId;
+    const focus = (ids: string[]) => ({
+      activeGroupId: groupId,
+      activeDirectoryId: firstDirectoryId,
+      selectedGroupIds: ids,
+      selectedDirectoryIds: [firstDirectoryId],
+      selectedItemIds: [],
+      multiSelectMode: false,
+      selectedNavTarget: { kind: 'group' as const, id: groupId },
+    });
+    const anchor = parseNavAnchor(state.navSelectionAnchor);
+    if (mode === 'range' && anchor && anchor.kind === 'group') {
+      const range = rangeIds(state.groups.map((item) => item.id), anchor.id, groupId);
+      // 范围算不出来（起点已不在列表里）就退化成普通点一次，anchor 不动，方便继续连选。
+      if (range.length > 0) return { ...focus(range), navSelectionAnchor: state.navSelectionAnchor };
+    }
+    if (mode === 'toggle') {
+      const next = toggleId(state.selectedGroupIds, groupId);
+      if (!next.includes(groupId)) {
+        // Ctrl 点已选中的：只从集合里摘掉，不切走当前显示；全摘光就至少留一项。
+        return {
+          selectedGroupIds: next.length > 0 ? next : [groupId],
+          navSelectionAnchor: navAnchorKey('group', groupId),
+        };
+      }
+      return { ...focus(next), navSelectionAnchor: navAnchorKey('group', groupId) };
+    }
+    return { ...focus([groupId]), navSelectionAnchor: navAnchorKey('group', groupId) };
+  }),
+  selectDirectory: (directoryId, mode = 'single') => set((state) => {
+    const group = state.groups.find((item) => item.directories.some((dir) => dir.id === directoryId));
+    const orderedIds = group ? group.directories.slice().sort(byOrder).map((dir) => dir.id) : [];
+    const groupIds = group ? [group.id] : state.selectedGroupIds;
+    const focus = (ids: string[]) => ({
+      activeGroupId: group?.id ?? state.activeGroupId,
+      activeDirectoryId: directoryId,
+      selectedGroupIds: groupIds,
+      selectedDirectoryIds: ids,
+      selectedItemIds: [],
+      multiSelectMode: false,
+      selectedNavTarget: { kind: 'directory' as const, id: directoryId },
+    });
+    const anchor = parseNavAnchor(state.navSelectionAnchor);
+    // Shift 连选只在同一个父目录内有效：跨组就退化成普通点。
+    if (mode === 'range' && anchor && anchor.kind === 'directory' && anchor.id !== directoryId) {
+      const range = rangeIds(orderedIds, anchor.id, directoryId);
+      if (range.length > 0) return { ...focus(range), navSelectionAnchor: state.navSelectionAnchor };
+    }
+    if (mode === 'toggle') {
+      const next = toggleId(state.selectedDirectoryIds, directoryId);
+      if (!next.includes(directoryId)) {
+        return {
+          selectedDirectoryIds: next.length > 0 ? next : [directoryId],
+          navSelectionAnchor: navAnchorKey('directory', directoryId),
+        };
+      }
+      return { ...focus(next), navSelectionAnchor: navAnchorKey('directory', directoryId) };
+    }
+    return { ...focus([directoryId]), navSelectionAnchor: navAnchorKey('directory', directoryId) };
+  }),
+  clearNavSelection: () => set((state) => ({
+    selectedGroupIds: [state.activeGroupId],
+    selectedDirectoryIds: [state.activeDirectoryId],
+    navSelectionAnchor: null,
+  })),
   renameGroup: (groupId, name) => set((state) => ({
-    groups: state.groups.map((group) => (group.id === groupId ? { ...group, name } : group)),
+    groups: state.groups.map((group) => {
+      if (group.id !== groupId) return group;
+      // v182: 链接父目录改名只写显示名覆盖，源父目录还是原来的名字。
+      return group.link ? { ...group, name, linkNameOverride: name } : { ...group, name };
+    }),
+  })),
+  clearGroupLinkName: (groupId) => set((state) => ({
+    groups: state.groups.map((group) => {
+      if (group.id !== groupId || !group.linkNameOverride) return group;
+      const { linkNameOverride: _dropped, ...rest } = group;
+      return rest;
+    }),
   })),
   setGroupColor: (groupId, color) => set((state) => ({
     groups: state.groups.map((group) => group.id === groupId ? withColor(group, color) : group),
@@ -109,20 +201,71 @@ export const createNavigationSlice: AppSliceCreator<NavigationActions> = (set, g
   setGroupSidebarColumns: (groupId, columns) => set((state) => ({
     groups: state.groups.map((group) => group.id === groupId ? withGroupSidebarColumns(group, columns) : group),
   })),
-  renameDirectory: (directoryId, name) => set((state) => ({
-    groups: state.groups.map((group) => ({
-      ...group,
-      directories: group.directories.map((dir) => (dir.id === directoryId ? { ...dir, name } : dir)),
-    })),
-  })),
+  renameDirectory: (directoryId, name) => set((state) => {
+    // v182: 链接父目录里镜像出来的子目录 —— id 是派生的、每次同步都会重建，
+    // 所以名字覆盖记在父目录上（key = 源子目录 id），同时把当前这条也改掉，界面立刻生效。
+    const mirrored = parseMirroredDirectoryId(directoryId);
+    if (mirrored) {
+      return {
+        groups: state.groups.map((group) => {
+          if (group.id !== mirrored.groupId) return group;
+          return {
+            ...group,
+            linkDirectoryNames: { ...(group.linkDirectoryNames ?? {}), [mirrored.sourceDirectoryId]: name },
+            directories: group.directories.map((dir) => (dir.id === directoryId ? { ...dir, name } : dir)),
+          };
+        }),
+      };
+    }
+    return {
+      groups: state.groups.map((group) => ({
+        ...group,
+        directories: group.directories.map((dir) => {
+          if (dir.id !== directoryId) return dir;
+          // v182: 链接子目录改名 = 写显示名覆盖，源子目录保持原名，同步也不会被顶回去。
+          return dir.kind === 'link' ? { ...dir, name, linkNameOverride: name } : { ...dir, name };
+        }),
+      })),
+    };
+  }),
+  clearDirectoryLinkName: (directoryId) => set((state) => {
+    const mirrored = parseMirroredDirectoryId(directoryId);
+    if (mirrored) {
+      return {
+        groups: state.groups.map((group) => {
+          if (group.id !== mirrored.groupId || !group.linkDirectoryNames) return group;
+          const names = { ...group.linkDirectoryNames };
+          delete names[mirrored.sourceDirectoryId];
+          const { linkDirectoryNames: _dropped, ...rest } = group;
+          return Object.keys(names).length > 0 ? { ...rest, linkDirectoryNames: names } : rest;
+        }),
+      };
+    }
+    return {
+      groups: state.groups.map((group) => ({
+        ...group,
+        directories: group.directories.map((dir) => {
+          if (dir.id !== directoryId || !dir.linkNameOverride) return dir;
+          const { linkNameOverride: _dropped, ...rest } = dir;
+          return rest;
+        }),
+      })),
+    };
+  }),
   deleteGroup: (groupId) => set((state) => {
     if (state.groups.length <= 1) return state;
     const nextGroups = normalizeGroups(state.groups.filter((group) => group.id !== groupId));
     const firstNext = getFirstDirectory(nextGroups, { normalized: true });
+    const activeGroupAfter = state.activeGroupId === groupId ? firstNext.groupId : state.activeGroupId;
+    const activeDirectoryAfter = state.activeGroupId === groupId ? firstNext.directoryId : state.activeDirectoryId;
+    // v253: 删掉的那组要从多选集合里消失，剩下的集合至少保留当前 active 一项。
+    const keptGroups = state.selectedGroupIds.filter((id) => id !== groupId && nextGroups.some((group) => group.id === id));
     return {
       groups: nextGroups,
-      activeGroupId: state.activeGroupId === groupId ? firstNext.groupId : state.activeGroupId,
-      activeDirectoryId: state.activeGroupId === groupId ? firstNext.directoryId : state.activeDirectoryId,
+      activeGroupId: activeGroupAfter,
+      activeDirectoryId: activeDirectoryAfter,
+      selectedGroupIds: keptGroups.includes(activeGroupAfter) ? keptGroups : [activeGroupAfter],
+      selectedDirectoryIds: [activeDirectoryAfter],
       selectedItemIds: [],
       multiSelectMode: false,
       selectedNavTarget: null,
@@ -143,10 +286,15 @@ export const createNavigationSlice: AppSliceCreator<NavigationActions> = (set, g
       }
       return { ...group, directories };
     });
+    // v253: 删掉的子目录从多选集合里摘掉；当前 active 目录被删时集合换成新的 active。
+    const existingDirectoryIds = new Set(groups.flatMap((group) => group.directories.map((dir) => dir.id)));
+    const keptDirectories = state.selectedDirectoryIds.filter((id) => existingDirectoryIds.has(id));
     return {
       groups,
       activeGroupId: nextActiveGroupId,
       activeDirectoryId: nextActiveDirectoryId,
+      selectedGroupIds: [nextActiveGroupId],
+      selectedDirectoryIds: keptDirectories.length > 0 ? keptDirectories : [nextActiveDirectoryId],
       selectedItemIds: [],
       multiSelectMode: false,
       selectedNavTarget: null,
@@ -421,6 +569,17 @@ export const createNavigationSlice: AppSliceCreator<NavigationActions> = (set, g
     }));
     get().clearHtmlFolder(directoryId);
   },
+  reorderHtmlPages: (directoryId, pagePaths) => {
+    const htmlOrder = normalizeHtmlOrder(pagePaths);
+    if (!htmlOrder) return;
+    set((state) => ({
+      groups: mapDirectories(state.groups, (directory) => (
+        directory.id === directoryId && isHtmlDirectory(directory)
+          ? { ...directory, htmlOrder }
+          : directory
+      )),
+    }));
+  },
   /** v173: 记住单个页面卡片被拖出来的尺寸（key 是文件绝对路径）。 */
   setHtmlCardSize: (directoryId, pagePath, size) => {
     const key = pagePath.trim();
@@ -509,6 +668,77 @@ export const createNavigationSlice: AppSliceCreator<NavigationActions> = (set, g
           const next: Directory = { ...directory };
           if (Object.keys(colors).length > 0) next.htmlColors = colors;
           else delete next.htmlColors;
+          return next;
+        }),
+      })),
+    }));
+  },
+  /**
+   * v196: 隐藏 / 取消隐藏单张卡片。
+   *
+   * 只写 `htmlHidden`，磁盘上的页面和扫描结果都不动 —— 隐藏只是「这张卡先别占地方」，
+   * 用户随时能用工具栏的「显示隐藏项目」把它们找回来。
+   */
+  setHtmlPageHidden: (directoryId, pagePath, hidden) => {
+    const key = pagePath.trim();
+    if (!key) return;
+    set((state) => ({
+      groups: state.groups.map((group) => ({
+        ...group,
+        directories: group.directories.map((directory) => {
+          if (directory.id !== directoryId) return directory;
+          const map = { ...(directory.htmlHidden ?? {}) };
+          if (hidden) map[key] = true;
+          else delete map[key];
+          const next: Directory = { ...directory };
+          if (Object.keys(map).length > 0) next.htmlHidden = map;
+          else delete next.htmlHidden;
+          return next;
+        }),
+      })),
+    }));
+  },
+  /**
+   * v243: 页面文件被删掉后，把这张卡在配置里留下的痕迹一起清掉。
+   *
+   * 只清配置、不碰磁盘。不清的话，同名页面（尤其是 `index.html`）以后再出现时会直接
+   * 继承那张已删卡片的显示名 / 颜色 / 隐藏状态，看起来像「删掉又自己长回来」。
+   */
+  forgetHtmlPageConfig: (directoryId, pagePath) => {
+    const key = pagePath.trim();
+    if (!key) return;
+    set((state) => ({
+      groups: state.groups.map((group) => ({
+        ...group,
+        directories: group.directories.map((directory) => {
+          if (directory.id !== directoryId) return directory;
+          const prune = <T,>(map: Record<string, T> | undefined): Record<string, T> | undefined => {
+            if (!map || !(key in map)) return map;
+            const copy = { ...map };
+            delete copy[key];
+            return Object.keys(copy).length > 0 ? copy : undefined;
+          };
+          const names = prune(directory.htmlNames);
+          const colors = prune(directory.htmlColors);
+          const hidden = prune(directory.htmlHidden);
+          const cards = prune(directory.htmlCards);
+          const dropOrder = Boolean(directory.htmlOrder?.includes(key));
+          const order = dropOrder ? directory.htmlOrder?.filter((path) => path !== key) : directory.htmlOrder;
+          if (names === directory.htmlNames && colors === directory.htmlColors
+            && hidden === directory.htmlHidden && cards === directory.htmlCards && !dropOrder) {
+            return directory;
+          }
+          const next: Directory = { ...directory };
+          if (names) next.htmlNames = names;
+          else delete next.htmlNames;
+          if (colors) next.htmlColors = colors;
+          else delete next.htmlColors;
+          if (hidden) next.htmlHidden = hidden;
+          else delete next.htmlHidden;
+          if (cards) next.htmlCards = cards;
+          else delete next.htmlCards;
+          if (order?.length) next.htmlOrder = order;
+          else delete next.htmlOrder;
           return next;
         }),
       })),

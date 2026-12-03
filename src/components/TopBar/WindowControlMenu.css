@@ -1,0 +1,92 @@
+/* V267：顶栏功能按钮的右键小菜单（隐藏这个按钮：当前配置 / 所有配置）。 */
+.window-control-menu {
+  position: absolute;
+  z-index: 1300;
+  min-width: 214px;
+  max-width: 272px;
+  display: grid;
+  gap: 2px;
+  padding: 6px;
+  border: 1px solid color-mix(in srgb, var(--border), transparent 8%);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--panel) 98%, transparent);
+  box-shadow: 0 16px 38px rgba(0, 0, 0, .38), inset 0 1px 0 rgba(255, 255, 255, .06);
+  backdrop-filter: blur(16px) saturate(1.1);
+  transform-origin: top left;
+  animation: window-control-menu-in 130ms cubic-bezier(.2, .8, .2, 1);
+}
+
+.window-control-menu-head {
+  display: grid;
+  gap: 2px;
+  padding: 5px 8px 6px;
+}
+
+.window-control-menu-head strong {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: .02em;
+  color: var(--text);
+}
+
+.window-control-menu-head small {
+  color: var(--muted);
+  font-size: 9px;
+  line-height: 1.4;
+}
+
+.window-control-menu-item {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 8px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font-size: 11px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.window-control-menu-item > svg { color: var(--muted); }
+
+.window-control-menu-item:hover,
+.window-control-menu-item:focus-visible {
+  outline: none;
+  border-color: color-mix(in srgb, var(--accent), transparent 62%);
+  background: color-mix(in srgb, var(--accent), transparent 88%);
+}
+
+.window-control-menu-item:hover > svg,
+.window-control-menu-item:focus-visible > svg { color: var(--accent); }
+
+.window-control-menu-item kbd {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text), transparent 92%);
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 9px;
+  white-space: nowrap;
+}
+
+.window-control-menu-item.is-quiet { color: var(--muted); }
+.window-control-menu-item.is-quiet:hover,
+.window-control-menu-item.is-quiet:focus-visible { color: var(--text); }
+
+.window-control-menu-sep {
+  height: 1px;
+  margin: 3px 4px;
+  background: color-mix(in srgb, var(--border), transparent 35%);
+}
+
+@keyframes window-control-menu-in {
+  from { opacity: 0; transform: translateY(-4px) scale(.97); }
+  to { opacity: 1; transform: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .window-control-menu { animation: none; }
+}

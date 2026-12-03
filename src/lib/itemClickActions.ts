@@ -29,15 +29,18 @@ export function resolveItemClickAction(
 }
 
 export function getItemPathLabel(item: Pick<ShortcutItem, 'type'>) {
-  return item.type === 'url' ? '网址' : item.type === 'command' ? '命令' : '路径';
+  if (item.type === 'url') return '网址';
+  if (item.type === 'command') return '命令';
+  if (item.type === 'text') return '文本内容';
+  return '路径';
 }
 
 export function getItemCopyPayload(
-  item: Pick<ShortcutItem, 'name' | 'path' | 'type'>,
+  item: Pick<ShortcutItem, 'name' | 'path' | 'type' | 'textBox'>,
   action: ResolvedItemClickAction,
 ): { text: string; label: string } | null {
   const name = String(item.name ?? '').trim();
-  const path = String(item.path ?? '').trim();
+  const path = item.type === 'text' ? String(item.textBox?.text ?? '') : String(item.path ?? '').trim();
   const pathLabel = getItemPathLabel(item);
   if (action === 'copy-name') return { text: name, label: '名称' };
   if (action === 'copy-path') return { text: path, label: pathLabel };
@@ -70,7 +73,7 @@ export function getItemInteractionHint(
   const parts: string[] = [];
   if (single !== 'none') parts.push(`单击：${describeResolvedItemAction(single, item)}`);
   if (double !== 'none') parts.push(`双击：${describeResolvedItemAction(double, item)}`);
-  if (customSort) parts.push(single !== 'none' ? '长按拖动排序' : '拖动排序');
+  if (customSort) parts.push('拖动排序');
   parts.push('右键管理');
   return parts.join('；');
 }

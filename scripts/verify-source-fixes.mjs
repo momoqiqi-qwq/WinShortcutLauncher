@@ -123,7 +123,9 @@ const checks = [
   ['src/lib/commandPalette.ts', /SETTINGS_SEARCH_ITEMS[\s\S]*?settingTargetId: item\.targetId/, 'v154 the command palette must merge the fine-grained settings search index'],
   ['src/components/GlobalSearch/GlobalSearch.tsx', /requestSettingsItem\(request\)/, 'v154 palette hits must open settings at the matched control'],
   ['src/components/Settings/SettingsPanel.tsx', /setRequestedFocusText\(request\.focusText \?\? null\)/, 'v154 settings must honour focusText/targetId coming from the palette'],
-  ['src-tauri/src/website_metadata.rs', /fn read_title_stream[\s\S]*?find_ascii_ci\(&buffer\[open_end\.\.\], b"<\/title>"\)/, 'v156 title parsing must stream and return as soon as </title> arrives'],
+  ['src-tauri/src/website_metadata.rs', /fn read_title_stream[\s\S]*?read_title_reader\(response, content_type\)/, 'v156 title response must use the streaming reader'],
+  ['src-tauri/src/website_metadata.rs', /fn read_title_reader[\s\S]*?reader\.read\(&mut chunk\)[\s\S]*?title_candidates\(&buffer, content_type\)[\s\S]*?if let Some\(title\) = title\s*\{\s*return Ok\(title\)/, 'v156 title parsing must return as soon as the streamed title is complete'],
+  ['src-tauri/src/website_metadata.rs', /fn title_candidates[\s\S]*?find_title_closing_tag\(buffer, cursor, b"title"\)/, 'v156 streamed titles must have a closing title tag'],
   ['src-tauri/src/website_metadata.rs', /fn resolve_encoding[\s\S]*?encoding_rs::Encoding::for_label/, 'v156 titles must decode with the charset the page declares'],
   ['src-tauri/src/website_metadata.rs', /static TITLE_FAILURE[\s\S]*?fn title_recently_failed/, 'v156 failed title lookups must be cached briefly so a dead site cannot stall every drop'],
   ['src-tauri/src/website_metadata.rs', /pub fn prefetch_title[\s\S]*?spawn_blocking/, 'v156 titles must be prefetchable off the UI thread'],
@@ -168,7 +170,8 @@ const checks = [
   ['src/lib/directoryLinks.ts', /changed: false,?\s*\/\*\*|if \(!nameChanged && !contentChanged\) return/, 'v169 link sync must stay idempotent'],
   ['src/lib/directoryLinks.ts', /LINKED_ITEM_PREFIX = 'linkitem:'/, 'v169 mirrored items must use derived ids'],
   ['src/lib/linkSyncRunner.ts', /await loadProfileGroups\(profileId\)[\s\S]*?applyLinkSources/, 'v169 cross-profile link sources must be resolved before applying'],
-  ['src/lib/linkSyncRunner.ts', /useAppStore\.setState\(\{ groups: result\.groups \}\)/, 'v169 changed link content must be written back to the store'],
+  // v256: 写回的变量名随「链接源快照刷新」换成了 nextGroups，校验改成「applyLinkSources 之后必须把 groups 写回 store」。
+  ['src/lib/linkSyncRunner.ts', /applyLinkSources\([\s\S]*?useAppStore\.setState\(\{ groups: \w+ \}\)/, 'v169 changed link content must be written back to the store'],
   ['src/stores/appStore/slices/linkSlice.ts', /addLinkedDirectory:[\s\S]*?addLinkedGroup:[\s\S]*?setLinkedSource:[\s\S]*?detachLink:/, 'v169 the link slice must keep create / retarget / detach actions'],
   ['src/stores/appStore/normalizers.ts', /export function normalizeDirectoryLinkRef/, 'v169 link refs must survive normalization'],
   ['src/hooks/useDirectoryLinkSync.ts', /syncDirectoryLinks\(\)[\s\S]*?setInterval/, 'v169 links must resync on change, focus and while visible'],
@@ -176,6 +179,13 @@ const checks = [
   ['src/components/ContextMenu/AreaContextMenu.tsx', /链接子目录/, 'v169 blank-area menu must expose 链接子目录'],
   ['src/components/ContextMenu/DirectoryContextMenu.tsx', /更换链接源[\s\S]*?解除链接/, 'v169 linked directory menu must allow retarget and detach'],
   ['src/App.tsx', /useDirectoryLinkSync\(\)[\s\S]*?<LinkSourcePicker \/>/, 'v169 App must mount the link sync hook and the source picker'],
+  ['src/components/ContentArea/ItemCard.tsx', /function startSingleClickSortableDrag[\s\S]*?sortableListeners\.onPointerDown\?\.\(pressEvent\)/, 'v194 single-click mode must replay the original pointerdown into dnd-kit so a normal drag starts without waiting for the long press'],
+  ['src/components/ContentArea/ItemCard.tsx', /if \(!wasPointerDrag\(start, event\)\) return;[\s\S]*?if \(singleClickHasAction\) startSingleClickSortableDrag\(\)/, 'v194 dragging past the click tolerance must start sorting immediately, otherwise projects cannot be dragged between each other'],
+  ['src/types.ts', /htmlHidden\?: Record<string, true>/, 'v196 HTML cards must keep per-directory hidden state'],
+  ['src/components/ContentArea/HtmlGallery/HtmlGallery.tsx', /view\.showHidden \? (pages|orderedPages) : \1\.filter\(\(page\) => !hiddenMap\?\.\[page\.path\]\)/, 'v196 hidden HTML cards must be filtered unless the show-hidden toggle is on'],
+  ['src/components/ContextMenu/HtmlPageContextMenu.tsx', /setHtmlPageHidden\(/, 'v196 the HTML card context menu must offer hide/unhide'],
+  ['src-tauri/src/lib.rs', /version_item[\s\S]*?package_info\(\)\.version[\s\S]*?&version_item,\s*&version_separator,/, 'v221 the tray menu must show the current version as its first (disabled) item'],
+  ['src-tauri/src/lib.rs', /MenuItem::with_id\(\s*app,\s*"version",[\s\S]*?false,\s*None::<&str>/, 'v221 the tray version row must stay disabled so it cannot be clicked'],
 ];
 
 const forbidden = [

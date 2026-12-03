@@ -2,6 +2,7 @@ import type { StoreApi } from 'zustand';
 import type {
   AppConfig,
   AutoSaveSettings,
+  GitHubBackupSettings,
   BehaviorSettings,
   BrowserRouterSettings,
   Directory,
@@ -33,16 +34,29 @@ import type { NavigationClipboard } from '../../lib/navigationClipboard';
 import type { ClipboardMode } from '../../lib/clipboardMode';
 import type { CreateShortcutsResult } from '../../lib/folderMirror';
 import type { HtmlPage } from '../../lib/htmlFolder';
+import type { NavSelectMode } from '../../lib/navSelection';
 
 export interface NavigationSlice {
   activeGroupId: string;
   activeDirectoryId: string;
   selectedNavTarget: { kind: 'group' | 'directory'; id: string } | null;
+  /** v253: Shift / Ctrl 选出来的父目录集合，永远包含当前 active 那个。 */
+  selectedGroupIds: string[];
+  /** v253: Shift / Ctrl 选出来的子目录集合，永远包含当前 active 那个。 */
+  selectedDirectoryIds: string[];
+  /** v253: Shift 连选的起点，形如 'g:<id>' / 'd:<id>'。 */
+  navSelectionAnchor: string | null;
   navigationClipboard: NavigationClipboard;
   settingsOpen: boolean;
   setSettingsOpen: (open: boolean) => void;
   setActiveGroup: (groupId: string) => void;
   setActiveDirectory: (directoryId: string) => void;
+  /** v253: 点父目录标签。mode：single 普通点 / toggle Ctrl 追加 / range Shift 连选。 */
+  selectGroup: (groupId: string, mode?: NavSelectMode) => void;
+  /** v253: 点子目录。mode 同上；range 只在同一个父目录内连选。 */
+  selectDirectory: (directoryId: string, mode?: NavSelectMode) => void;
+  /** v253: 把导航多选收回当前 active 那一项。 */
+  clearNavSelection: () => void;
   renameGroup: (groupId: string, name: string) => void;
   setGroupColor: (groupId: string, color?: string) => void;
   setGroupColors: (colors: Record<string, string | undefined>) => void;
@@ -57,6 +71,10 @@ export interface NavigationSlice {
   setGroupBrowserRoute: (groupId: string, route?: import('../../types').BrowserRouteOverride) => void;
   setGroupSidebarColumns: (groupId: string, columns?: number) => void;
   renameDirectory: (directoryId: string, name: string) => void;
+  /** v182: 丢掉链接子目录 / 镜像子目录的显示名覆盖，回到跟随源名称。 */
+  clearDirectoryLinkName: (directoryId: string) => void;
+  /** v182: 丢掉链接父目录的显示名覆盖，回到跟随源名称。 */
+  clearGroupLinkName: (groupId: string) => void;
   deleteGroup: (groupId: string) => void;
   deleteDirectory: (directoryId: string) => void;
   reorderGroups: (groupIds: string[]) => void;
@@ -83,6 +101,7 @@ export interface NavigationSlice {
   setDirectoryKind: (directoryId: string, kind: DirectoryKind) => void;
   /** v173: 设置 / 清除 HTML 子目录被扫描的文件夹；传空串表示清除。 */
   setDirectoryHtmlPath: (directoryId: string, htmlPath: string) => void;
+  reorderHtmlPages: (directoryId: string, pagePaths: string[]) => void;
   /** v173: 记住单个页面卡片被拖出来的尺寸（按文件绝对路径）。 */
   setHtmlCardSize: (directoryId: string, pagePath: string, size: HtmlCardSize) => void;
   /** v173: 清掉所有单卡尺寸，回到目录默认大小。 */
@@ -93,6 +112,10 @@ export interface NavigationSlice {
   clearHtmlCardSize: (directoryId: string, pagePath: string) => void;
   /** v175: 给单张卡片上色；传空串回到跟随主题。 */
   setHtmlPageColor: (directoryId: string, pagePath: string, color: string) => void;
+  /** v196: 隐藏 / 取消隐藏单张卡片（只影响卡片墙，不动磁盘文件）。 */
+  setHtmlPageHidden: (directoryId: string, pagePath: string, hidden: boolean) => void;
+  /** v243: 页面文件被删掉后，清掉这张卡留下的改名 / 颜色 / 隐藏 / 尺寸与排序占位。 */
+  forgetHtmlPageConfig: (directoryId: string, pagePath: string) => void;
   /** v175: 清掉所有卡片的改名与颜色。 */
   resetHtmlCardAppearance: (directoryId: string) => void;
   /** v173: 改 HTML 子目录的显示设置（预览开关 / 默认卡片尺寸 / 是否递归）。 */
@@ -104,12 +127,22 @@ export interface NavigationSlice {
 export interface ItemSlice {
   selectedItemIds: string[];
   multiSelectMode: boolean;
+  /** v254: 项目 Shift 连选的起点（上一次非 Shift 点击的那张卡）。 */
+  itemSelectionAnchor: string | null;
+  /** v254: 内容区当前显示顺序（含搜索过滤），Shift 连选按它量范围。 */
+  itemViewOrder: string[];
   itemClipboard: ShortcutItem[];
   /** v167: 项目剪贴板模式 —— copy 粘贴克隆，cut 粘贴移动。 */
   itemClipboardMode: ClipboardMode;
   reorderItems: (directoryId: string, itemIds: string[]) => void;
   selectItem: (itemId: string, append?: boolean) => void;
   selectItems: (itemIds: string[], append?: boolean) => void;
+  /** v254: Shift 连选到 itemId —— 从 itemSelectionAnchor 到它，按 itemViewOrder 取整段。 */
+  selectItemRange: (itemId: string) => void;
+  /** v254: 只记起点、不改选中（普通单击不选卡片，但要给下一次 Shift 留锚点）。 */
+  setItemSelectionAnchor: (itemId: string | null) => void;
+  /** v254: 由内容区在渲染后写入当前显示顺序。 */
+  setItemViewOrder: (itemIds: string[]) => void;
   beginMultiSelect: (itemId?: string) => void;
   finishMultiSelect: () => void;
   clearSelection: () => void;
@@ -143,6 +176,7 @@ export interface SettingsSlice {
   updateMultiAccount: (settings: Partial<MultiAccountSettings>) => void;
   updateWindowState: (settings: Partial<WindowState>) => void;
   updateAutoSave: (settings: Partial<AutoSaveSettings>) => void;
+  updateGitHubBackup: (settings: Partial<GitHubBackupSettings>) => void;
   updateGlobalSearch: (settings: Partial<GlobalSearchSettings>) => void;
   updateTransferStation: (settings: Partial<TransferStationSettings>) => void;
   updateImageBrowser: (settings: Partial<ImageBrowserSettings>) => void;
@@ -230,15 +264,15 @@ export interface HtmlSlice {
   htmlError: Record<string, string | null>;
   htmlLoadedAt: Record<string, number>;
   /** 重新扫描某个 HTML 子目录（顺带授权预览作用域）；返回页面数。 */
-  refreshHtmlFolder: (directoryId: string) => Promise<number>;
+  refreshHtmlFolder: (directoryId: string, afterPending?: boolean) => Promise<number>;
   /** 某个 HTML 子目录的页面清单；未加载时返回稳定的空数组。 */
   getHtmlPages: (directoryId: string) => HtmlPage[];
   /** 子目录被删除 / 换文件夹时清掉缓存。 */
   clearHtmlFolder: (directoryId: string) => void;
 }
 
-export type NavigationActions = Omit<NavigationSlice, 'activeGroupId' | 'activeDirectoryId' | 'selectedNavTarget' | 'navigationClipboard' | 'settingsOpen'>;
-export type ItemActions = Omit<ItemSlice, 'selectedItemIds' | 'multiSelectMode' | 'itemClipboard' | 'itemClipboardMode'>;
+export type NavigationActions = Omit<NavigationSlice, 'activeGroupId' | 'activeDirectoryId' | 'selectedNavTarget' | 'navigationClipboard' | 'settingsOpen' | 'selectedGroupIds' | 'selectedDirectoryIds' | 'navSelectionAnchor'>;
+export type ItemActions = Omit<ItemSlice, 'selectedItemIds' | 'multiSelectMode' | 'itemSelectionAnchor' | 'itemViewOrder' | 'itemClipboard' | 'itemClipboardMode'>;
 export type MediaActions = Omit<MediaSlice, 'transferItems' | 'imageBrowserItems' | 'globalSearch' | 'transferStation' | 'imageBrowser' | 'notes' | 'rainbow' | 'experience' | 'shortcuts'>;
 export type StartMenuActions = Omit<StartMenuSlice, 'startMenuItems' | 'startMenuLoading' | 'startMenuError' | 'startMenuFolder' | 'startMenuLoadedAt'>;
 export type MappedActions = Omit<MappedSlice, 'mappedItems' | 'mappedLoading' | 'mappedError' | 'mappedLoadedAt'>;
@@ -252,7 +286,14 @@ export interface CommandUsageSlice {
 }
 
 export interface ConfigSlice {
-  importConfig: (config: unknown) => void;
+  /**
+   * 载入另一份配置。
+   *
+   * `keepItemClipboard`（V202）：切换配置时保留「项目剪贴板」，复制下来的项目切到别的配置
+   * 还能直接粘贴。剪切模式会降级成复制 —— 源目录留在原配置里，不能真的搬走。
+   * 导入外部配置文件 / 恢复备份不传这个参数，行为仍是清空。
+   */
+  importConfig: (config: unknown, options?: { keepItemClipboard?: boolean }) => void;
   exportConfig: () => AppConfig;
   resetAll: () => void;
 }

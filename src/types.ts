@@ -13,7 +13,7 @@ export type EdgeAnimationStyle =
   | 'fade'
   | 'instant';
 export type WindowControlStyle = 'round' | 'square' | 'bar' | 'pad';
-export type WindowControlId = 'search' | 'transfer' | 'image' | 'profiles' | 'multiAccount' | 'sortGroups' | 'add' | 'settingsQuick' | 'settings' | 'pin' | 'minimize' | 'close';
+export type WindowControlId = 'search' | 'transfer' | 'linkDrop' | 'image' | 'profiles' | 'multiAccount' | 'sortGroups' | 'add' | 'settingsQuick' | 'settings' | 'pin' | 'minimize' | 'close';
 export type BackgroundFit = 'cover' | 'contain' | 'stretch' | 'tile';
 export type BackgroundPosition = 'center' | 'top' | 'bottom' | 'left' | 'right';
 export type BackgroundMediaKind = 'auto' | 'image' | 'video';
@@ -70,6 +70,10 @@ export interface MultiAccountTemplate {
   autoFetchIcon: boolean;
   pinGenerated: boolean;
   activateTargetAfterCreate: boolean;
+  /** v200: 这一批生成出来的项目统一染成这个颜色（空 = 跟随主题）。 */
+  itemColor: string;
+  /** v200: 勾上就按网址轮换色板，一个站点一种颜色。 */
+  colorPerUrl: boolean;
 }
 
 export interface MultiAccountBatchMeta {
@@ -101,6 +105,10 @@ export interface MultiAccountSettings {
   autoFetchIcon: boolean;
   pinGenerated: boolean;
   activateTargetAfterCreate: boolean;
+  /** v200: 批量生成时给新项目上的颜色（空 = 跟随主题）。 */
+  itemColor: string;
+  /** v200: 按网址自动换色（一个站点一种颜色）。 */
+  colorPerUrl: boolean;
   templates: MultiAccountTemplate[];
 }
 
@@ -147,6 +155,8 @@ export interface NoteSettings {
   separatorLength: number;
   dashSeparatorChar: string;
   starSeparatorChar: string;
+  /** v235: 便签正文里输入 +86 这类国际区号时，自动在区号前补对应国旗。 */
+  phoneFlags: boolean;
 }
 
 export interface ShortcutItem {
@@ -190,12 +200,26 @@ export interface ShortcutItem {
    */
   imageZoom?: number;
   /**
+   * v229: 卡片缩略图固定显示图片的哪一块（在放大预览里框选确认的那块）。
+   *
+   * 有这个字段时缩略图只画这一块并铺满卡片；清掉这个字段就回到整张图的铺法。
+   */
+  imageCrop?: ImageCropRect;
+  /**
    * v193: 文本框卡片。
    *
    * 有这个字段（且 type 为 text）= 卡片正文就是这段文字，不再画图标和名称；
    * 双击直接改字，边框/四角可以拖拽改大小。没这个字段的项目一切照旧。
    */
   textBox?: TextBoxCard;
+  /**
+   * v272: 文件夹框卡片。
+   *
+   * 有这个字段（且 type 为 folder）= 卡片不再是「一个文件夹图标 + 名字」，而是展开成一个框，
+   * 框里直接列出这个文件夹的子文件夹（mode 为 folders）或者全部文件（mode 为 all）；
+   * 边框/四角可以拖拽改大小。没这个字段的文件夹项目一切照旧。
+   */
+  folderFrame?: FolderFrameCard;
 }
 
 export interface TransferItem {
@@ -222,6 +246,13 @@ export interface DisplaySettings {
   settingsFontSize: number;
   /** 项目名称是否忽略最大显示行数并完整展示。 */
   showFullItemName: boolean;
+  /**
+   * v228: 演示模式 —— 把文字框正文、便签正文在显示层只露出前 3 个字。
+   *
+   * 只影响渲染，不改动 item.textBox.text / directory.note 的真实内容；
+   * 演示模式下文字框不能再双击改字，便签变成只读，避免把遮罩后的文字当成正文存回去。
+   */
+  presentationMode: boolean;
   labelLines: number;
   charsPerLine: number;
   fontSize: number;
@@ -364,6 +395,14 @@ export interface DirectoryLinkRef {
   profileId: string;
   /** 源配置显示名快照，只用于界面提示（配置改名后不会自动更新）。 */
   profileName?: string;
+  /**
+   * v256: 源路径快照（「父目录 › 子目录」），只在跨配置链接上用。
+   *
+   * 跨配置的源在别的配置档案里，界面上拿不到实时名字（读 IndexedDB 是异步的），
+   * 早先的实现就把它一律显示成「已过期的链接源」。这里存一份建立链接时看到的路径，
+   * 显示时先用它兜底，看起来才是真实来源。
+   */
+  sourceLabel?: string;
   groupId: string;
   /** 子目录链接必填；父目录链接（Group.link）没有这个字段。 */
   directoryId?: string;
@@ -375,10 +414,25 @@ export interface ImageCardSize {
   height: number;
 }
 
+/**
+ * v229: 卡片缩略图取图片的哪一块（归一化坐标，0..1，左上角 + 宽高）。
+ *
+ * 值来自放大预览里的「框选 → 双击确认」：确认的那一块就成为这个项目的缩略图，
+ * 卡片只画这一块（铺满卡片、超出部分居中裁掉）。
+ */
+export interface ImageCropRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 /** v193: 文本框卡片的内容与外观（尺寸同样由拖拽边框改写）。 */
 export interface TextBoxCard {
   /** 卡片正文，保留换行。 */
   text: string;
+  /** 经过过滤的富文本；旧配置只含 text 也能正常显示。 */
+  html?: string;
   /** 卡片显示尺寸（px）。 */
   width: number;
   height: number;
@@ -387,6 +441,22 @@ export interface TextBoxCard {
   /** 正文对齐方式。 */
   align?: 'left' | 'center' | 'right';
 }
+
+/**
+ * v272: 文件夹框卡片的内容与外观。
+ *
+ * 只在 type 为 folder 的项目上生效：卡片变成一个方框，框里按 mode 列出内容。
+ */
+export interface FolderFrameCard {
+  /** 卡片显示尺寸（px，拖拽边框改的就是它）。 */
+  width: number;
+  height: number;
+  /** folders = 只列子文件夹；all = 子文件夹和文件都列。 */
+  mode: FolderFrameMode;
+}
+
+/** v272: 文件夹框里列什么。 */
+export type FolderFrameMode = 'folders' | 'all';
 
 /** v173: HTML 目录里单个页面卡片的大小（px，拖拽边框改的就是它）。 */
 export interface HtmlCardSize {
@@ -422,6 +492,8 @@ export interface Directory {
   htmlPath?: string;
   /** v173: 仅 kind='html' 使用 —— 单个页面卡片的尺寸覆盖，key 是文件绝对路径。 */
   htmlCards?: Record<string, HtmlCardSize>;
+  /** HTML 卡片手动顺序，按页面绝对路径保存。 */
+  htmlOrder?: string[];
   /** v175: 仅 kind='html' 使用 —— 卡片自定义显示名（key 同上），只改显示，不动真实文件名。 */
   htmlNames?: Record<string, string>;
   /** v175: 仅 kind='html' 使用 —— 卡片颜色（key 同上），参与「相邻颜色组合」与成组框。 */
@@ -437,6 +509,8 @@ export interface Directory {
   htmlView?: HtmlViewSettings;
   /** v169: 仅 kind='link' 使用 —— 内容实时镜像自某个配置里的子目录。 */
   link?: DirectoryLinkRef;
+  /** 链接子目录源的展示类型；链接身份仍为 kind='link'。 */
+  linkKind?: Exclude<DirectoryKind, 'link'>;
   /**
    * v182: 仅 kind='link' 使用 —— 用户给链接子目录起的显示名。
    *
@@ -502,6 +576,10 @@ export interface BehaviorSettings {
   edgeStripUseThemeColor: boolean;
   edgeStripColor: string;
   launchMode: 'single' | 'double';
+  /**
+   * 图片预览统一使用本地 PP-OCRv6 Medium，旧引擎设置在读取时迁移。
+   */
+  imageOcrEngine: 'high';
   /** v107 兼容字段；v108 以后以 browserRouter.mode 为主。 */
   urlOpenMode: 'default' | 'foreground-browser' | 'specified';
   autoStart: boolean;
@@ -531,6 +609,8 @@ export interface BehaviorSettings {
   itemDragGlowBrightness: number;
   /** 从浏览器或 .url 文件拖入网站后，默认弹出应用内重命名界面。 */
   promptRenameDroppedWebsite: boolean;
+  /** v271: 从浏览器拖出网页 / HTML / 文件时，把处于贴边隐藏状态的面板自动叫出来。 */
+  revealPanelOnExternalDrag: boolean;
 }
 
 
@@ -690,7 +770,7 @@ export interface ExperienceSettings {
   showEmptyGuide: boolean;
   /** 项目成功启动后显示短提示。 */
   showLaunchNotice: boolean;
-  /** 上次运行时的版本号；与当前构建版本不一致时提示「当前版本是 …」。 */
+  /** 上次运行时的版本号；每次启动显示版本提醒，并在版本变化时更新记录。 */
   lastSeenVersion: string;
   /** 上次下载更新安装包的位置；下次更新默认还下到这里（留空则自动检测程序所在目录）。 */
   installerDownloadDir: string;
@@ -743,6 +823,11 @@ export interface ExperienceSettings {
    * 关掉之后所有子目录长得一样（最省视觉噪音）。
    */
   showSpecialDirectoryMarkers: boolean;
+  /**
+   * v251: 顶栏的链接父目录标签右上角是否显示「链接」小字。
+   * 关掉之后链接组和普通组长得一样（不想一眼看出内容来自别处时用）。
+   */
+  showLinkedGroupBadge: boolean;
   /** v176: 特殊子目录统一使用名称右上角的小字；旧形式加载时自动迁移。 */
   specialDirectoryStyle: SpecialDirectoryStyle;
   /** 使用更紧凑的右键菜单间距。 */
@@ -817,7 +902,7 @@ export interface FileInfo {
 
 export type ContextMenuState =
   | { kind: 'item'; itemId: string; x: number; y: number }
-  | { kind: 'area'; x: number; y: number }
+  | { kind: 'area'; x: number; y: number; source?: 'sidebar' }
   | { kind: 'group'; groupId: string; x: number; y: number }
   | { kind: 'directory'; directoryId: string; x: number; y: number }
   /** v175: HTML 目录里的单张页面卡片（改名 / 上色 / 恢复尺寸）。 */

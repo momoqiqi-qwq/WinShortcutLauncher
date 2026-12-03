@@ -233,3 +233,49 @@
   .multi-account-batch-list { grid-template-columns:repeat(auto-fill, minmax(138px, 1fr)); max-height:200px; }
   .multi-account-template-card, .multi-account-batch-heading { align-items:flex-start; flex-direction:column; }
 }
+
+/* v200: 批量生成 —— 项目颜色色板（与右键菜单那套色板同款颜色，只是换成色块） */
+.multi-account-color-block { display:grid; gap:7px; margin:11px 0 2px; }
+.multi-account-color-label { display:flex; align-items:baseline; justify-content:space-between; gap:10px; font-size:12px; color:var(--muted); }
+.multi-account-color-label strong { font-size:12px; font-weight:600; color:var(--text); }
+.multi-account-color-swatches { display:flex; align-items:center; flex-wrap:wrap; gap:6px; }
+.multi-account-section .multi-account-color-swatch {
+  width:24px;
+  height:24px;
+  min-height:0;
+  padding:0;
+  border:1px solid color-mix(in srgb, var(--border), transparent 8%);
+  border-radius:8px;
+  background:var(--swatch-color);
+  color:var(--muted);
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  cursor:pointer;
+  transition:transform 140ms cubic-bezier(.16, 1, .3, 1), box-shadow 140ms ease;
+}
+.multi-account-section .multi-account-color-swatch:hover { transform:translateY(-1px) scale(1.06); }
+.multi-account-section .multi-account-color-swatch:active { transform:scale(.94); }
+.multi-account-section .multi-account-color-swatch.active {
+  box-shadow:0 0 0 2px var(--panel), 0 0 0 4px color-mix(in srgb, var(--swatch-color) 76%, var(--text));
+}
+.multi-account-section .multi-account-color-swatch.is-none {
+  background:color-mix(in srgb, var(--panel-2) 74%, transparent);
+  border-style:dashed;
+}
+.multi-account-section .multi-account-color-swatch.is-none.active {
+  color:var(--text);
+  box-shadow:0 0 0 2px var(--panel), 0 0 0 4px color-mix(in srgb, var(--accent) 72%, transparent);
+}
+.multi-account-section input.multi-account-color-hex {
+  width:92px;
+  min-height:24px;
+  height:24px;
+  padding:1px 7px;
+  font-size:11px;
+  font-family:ui-monospace, Consolas, monospace;
+  text-transform:lowercase;
+}
+.app-shell.reduce-motion .multi-account-section .multi-account-color-swatch { transition:none; }
+.app-shell.reduce-motion .multi-account-section .multi-account-color-swatch:hover,
+.app-shell.reduce-motion .multi-account-section .multi-account-color-swatch:active { transform:none; }

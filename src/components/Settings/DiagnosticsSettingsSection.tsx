@@ -1,8 +1,8 @@
-import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, ClipboardCopy, LocateFixed, RefreshCw, ScanSearch } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, ClipboardCopy, LocateFixed, RefreshCw, ScanSearch, ShieldCheck } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { analyzeAppConfig, formatConfigDiagnostics, type DiagnosticEntry } from '../../lib/configDiagnostics';
 import { showLauncherNotice } from '../../lib/notify';
-import { getProcessIntegrityStatus, type ProcessIntegrityStatus } from '../../lib/processIntegrity';
+import { getProcessIntegrityStatus, relaunchWithHighPermissions, relaunchWithStandardPermissions, type ProcessIntegrityStatus } from '../../lib/processIntegrity';
 import { useAppStore } from '../../stores/appStore';
 
 function issueClass(severity: 'error' | 'warning' | 'info') {
@@ -27,6 +27,8 @@ export function DiagnosticsSettingsSection() {
   const [expandedIssues, setExpandedIssues] = useState<Set<string>>(new Set());
   const [integrityStatus, setIntegrityStatus] = useState<ProcessIntegrityStatus | null>(null);
   const [integrityError, setIntegrityError] = useState('');
+  const [relaunchBusy, setRelaunchBusy] = useState(false);
+  const [relaunchHint, setRelaunchHint] = useState('');
   const result = useMemo(() => analyzeAppConfig({ groups }), [groups, refreshToken]);
 
   useEffect(() => {
@@ -50,6 +52,36 @@ export function DiagnosticsSettingsSection() {
       showLauncherNotice('诊断摘要已复制');
     } catch {
       showLauncherNotice('复制失败，请检查剪贴板权限');
+    }
+  }
+
+  async function relaunchAsStandard() {
+    setRelaunchBusy(true);
+    setRelaunchHint('正在用桌面 Shell 的普通令牌启动新实例…');
+    try {
+      const message = await relaunchWithStandardPermissions();
+      setRelaunchHint(message);
+      showLauncherNotice(message, { durationMs: 6000 });
+    } catch (error) {
+      setRelaunchBusy(false);
+      const text = String(error);
+      setRelaunchHint(text);
+      showLauncherNotice(`按标准权限重启失败：${text}`, { durationMs: 9000 });
+    }
+  }
+
+  async function relaunchAsHigh() {
+    setRelaunchBusy(true);
+    setRelaunchHint('已请求管理员权限，请在 UAC 窗口里确认…');
+    try {
+      const message = await relaunchWithHighPermissions();
+      setRelaunchHint(message);
+      showLauncherNotice(message, { durationMs: 6000 });
+    } catch (error) {
+      setRelaunchBusy(false);
+      const text = String(error);
+      setRelaunchHint(text);
+      showLauncherNotice(`切换到高权限失败：${text}`, { durationMs: 9000 });
     }
   }
 
@@ -100,6 +132,22 @@ export function DiagnosticsSettingsSection() {
           <div className={integrityStatus.isMedium ? 'diagnostic-healthy-card' : 'diagnostic-issue diagnostic-warning'}>
             {integrityStatus.isMedium ? <CheckCircle2 size={24} /> : <AlertTriangle size={24} />}
             <div><strong>{integrityStatus.isMedium ? '标准 Medium · 拖放权限匹配' : integrityStatus.isAboveMedium ? '权限高于 Medium · 拖放可能被 UIPI 阻止' : '权限低于 Medium · 部分功能可能受限'}</strong><small>{integrityStatus.message}</small></div>
+          </div>
+        ) : null}
+        {integrityStatus ? (
+          <div className="diagnostic-integrity-actions">
+            {integrityStatus.isAboveMedium ? (
+              <button className="btn-secondary btn-compact" onClick={relaunchAsStandard} disabled={relaunchBusy}>
+                <ShieldCheck size={13} /> {relaunchBusy ? '正在以标准权限重启…' : '切回标准权限'}
+              </button>
+            ) : (
+              <button className="btn-secondary btn-compact" onClick={relaunchAsHigh} disabled={relaunchBusy}>
+                <ShieldCheck size={13} /> {relaunchBusy ? '正在请求管理员权限…' : '切换到高权限模式'}
+              </button>
+            )}
+            <span className="settings-hint">{relaunchHint || (integrityStatus.isAboveMedium
+              ? '用桌面 Shell 的普通令牌重新拉起一个标准权限实例，当前高权实例随即退出；单个项目仍可右键「以管理员身份运行」单独提权。'
+              : '高权限模式以管理员身份重启（弹 UAC）：能直接启动需要提权的程序、写 Program Files / HKLM 注册表；代价是从资源管理器或浏览器拖进来的文件会被 UIPI 拒绝。')}</span>
           </div>
         ) : null}
       </section>

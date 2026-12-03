@@ -1,33 +1,32 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent, type ReactNode, type RefObject } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent, type ReactNode, type RefObject } from 'react';
 import { DndContext, DragEndEvent, KeyboardSensor, PointerSensor, closestCenter, useSensor, useSensors } from '@dnd-kit/core';
 import { SortableContext, arrayMove, horizontalListSortingStrategy, sortableKeyboardCoordinates, useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
-import { Archive, ArrowDownAZ, Files, Images, Minus, Pin, PinOff, Plus, RotateCcw, Search, Settings, SlidersHorizontal, UsersRound, X } from 'lucide-react';
+import { Archive, ArrowDownAZ, Files, Images, Inbox, Minus, Pin, PinOff, Plus, RotateCcw, Search, Settings, SlidersHorizontal, UsersRound, X } from 'lucide-react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { invoke } from '@tauri-apps/api/core';
 import { useAppStore } from '../../stores/appStore';
-import { DEFAULT_WINDOW_CONTROL_ORDER } from '../../stores/appStore/defaults';
 import { byOrder } from '../../lib/sort';
+import { WINDOW_CONTROL_ENTRIES, resolveWindowControlOrder } from '../../lib/windowControls';
+import { addHiddenWindowControl, canHideWindowControl, hideWindowControlInOtherConfigProfiles } from '../../lib/windowControlVisibility';
+import { getActiveConfigProfileId, listConfigProfiles, saveConfigProfileConfig } from '../../lib/configProfiles';
+import { showLauncherNotice } from '../../lib/notify';
+import { requestSettingsSection } from '../../lib/settingsCatalog';
 import type { Group, WindowControlId } from '../../types';
 import { QuickSettingsMenu } from './QuickSettingsMenu';
 import { ConfigProfilesMenu } from './ConfigProfilesMenu';
 import { MultiAccountDialog } from './MultiAccountDialog';
+import { WindowControlMenu, type WindowControlMenuAnchor } from './WindowControlMenu';
 import { usePresenceTransition } from '../../hooks/usePresenceTransition';
+import { useLinkDrop } from '../../lib/linkDrop';
 
-function normalizeControlOrder(order?: WindowControlId[]): WindowControlId[] {
-  const next: WindowControlId[] = [];
-  for (const id of order ?? []) {
-    if (DEFAULT_WINDOW_CONTROL_ORDER.includes(id) && !next.includes(id)) next.push(id);
-  }
-  for (const id of DEFAULT_WINDOW_CONTROL_ORDER) {
-    if (next.includes(id)) continue;
-    const defaultIndex = DEFAULT_WINDOW_CONTROL_ORDER.indexOf(id);
-    const previous = DEFAULT_WINDOW_CONTROL_ORDER.slice(0, defaultIndex).reverse().find((candidate) => next.includes(candidate));
-    if (previous) next.splice(next.indexOf(previous) + 1, 0, id);
-    else next.push(id);
-  }
-  return next;
-}
+/** V250：链接父目录在顶栏组标签右上角挂的小字。 */
+const LINK_GROUP_BADGE_TEXT = '链接';
+
+/** V267：右键菜单要显示按钮的可读名字，直接用按钮名字表（与设置页同一份）。 */
+const WINDOW_CONTROL_BY_ID = new Map(WINDOW_CONTROL_ENTRIES.map((entry) => [entry.id, entry]));
+
+// V264：顺序规则搬到 src/lib/windowControls.ts，设置页的实时预览与顶栏共用同一份实现。
 
 function EditableGroupTab({
   group,
@@ -39,7 +38,13 @@ function EditableGroupTab({
   isExternalDropTarget: boolean;
 }) {
   const activeGroupId = useAppStore((state) => state.activeGroupId);
+  const showLinkedGroupBadge = useAppStore((state) => state.experience.showLinkedGroupBadge);
   const setActiveGroup = useAppStore((state) => state.setActiveGroup);
+  const selectGroup = useAppStore((state) => state.selectGroup);
+  // v253: 多选里的非当前项才画第二档高亮。
+  const multiSelected = useAppStore(
+    (state) => state.selectedGroupIds.length > 1 && state.selectedGroupIds.includes(group.id),
+  );
   const renameGroup = useAppStore((state) => state.renameGroup);
   const [editing, setEditing] = useState(false);
   const [value, setValue] = useState(group.name);
@@ -64,14 +69,21 @@ function EditableGroupTab({
     <div
       ref={setNodeRef}
       style={style}
-      className={`top-tab ${activeGroupId === group.id ? 'active' : ''} ${isDragging ? 'dragging' : ''} ${group.color ? 'has-custom-color' : ''} ${isExternalDropTarget ? 'external-drop-target' : ''}`}
+      className={`top-tab ${activeGroupId === group.id ? 'active' : ''} ${multiSelected ? 'multi-selected' : ''} ${isDragging ? 'dragging' : ''} ${group.color ? 'has-custom-color' : ''} ${group.link ? 'has-link' : ''} ${isExternalDropTarget ? 'external-drop-target' : ''}`}
       data-group-id={group.id}
-      onClick={() => !editing && setActiveGroup(group.id)}
+      onClick={(event) => {
+        if (editing) return;
+        // v253: Shift 连选 / Ctrl 追加选，普通点还是切到这一组。
+        if (event.shiftKey) selectGroup(group.id, 'range');
+        else if (event.ctrlKey || event.metaKey) selectGroup(group.id, 'toggle');
+        else setActiveGroup(group.id);
+      }}
       onDoubleClick={() => setEditing(true)}
       onContextMenu={(event) => {
         event.preventDefault();
         event.stopPropagation();
-        setActiveGroup(group.id);
+        // v253: 右键点在多选范围内就保持整组不动，点范围外才换成这一组。
+        if (!useAppStore.getState().selectedGroupIds.includes(group.id)) setActiveGroup(group.id);
         onContextMenu(group.id, event.clientX, event.clientY);
       }}
       onPointerDown={(event) => {
@@ -97,6 +109,11 @@ function EditableGroupTab({
       ) : (
         <span title={group.name}>{group.name}</span>
       )}
+      {group.link && showLinkedGroupBadge ? (
+        <span className="top-tab-link-badge" aria-hidden="true">
+          {LINK_GROUP_BADGE_TEXT}
+        </span>
+      ) : null}
     </div>
   );
 }
@@ -107,6 +124,8 @@ interface SortableWindowActionProps {
   icon: ReactNode;
   className?: string;
   onClick: (event: MouseEvent<HTMLButtonElement>) => void;
+  /** V267：右键这个按钮弹出「隐藏」菜单，作用域选当前配置或所有配置。 */
+  onContextMenu?: (event: MouseEvent<HTMLButtonElement>) => void;
   buttonRef?: (node: HTMLButtonElement | null) => void;
   ariaExpanded?: boolean;
   ariaHaspopup?: 'menu';
@@ -337,7 +356,7 @@ function TopBarTabClusterOverlay({
   );
 }
 
-function SortableWindowAction({ id, title, icon, className = '', onClick, buttonRef, ariaExpanded, ariaHaspopup, ariaControls }: SortableWindowActionProps) {
+function SortableWindowAction({ id, title, icon, className = '', onClick, onContextMenu, buttonRef, ariaExpanded, ariaHaspopup, ariaControls }: SortableWindowActionProps) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id });
   const style = {
     transform: CSS.Transform.toString(transform),
@@ -352,7 +371,7 @@ function SortableWindowAction({ id, title, icon, className = '', onClick, button
       className={`icon-button window-control-button draggable-window-control ${className} ${isDragging ? 'dragging' : ''}`}
       data-no-drag
       data-window-control-id={id}
-      title={`${title}（拖动可调整位置）`}
+      title={`${title}（拖动调整位置，右键隐藏）`}
       aria-expanded={ariaExpanded}
       aria-haspopup={ariaHaspopup}
       aria-controls={ariaControls}
@@ -363,6 +382,12 @@ function SortableWindowAction({ id, title, icon, className = '', onClick, button
       onClick={(event) => {
         event.stopPropagation();
         onClick(event);
+      }}
+      onContextMenu={(event) => {
+        // 顶栏空白处的右键是「父目录菜单」，按钮上必须自己拦住，否则两个菜单会一起弹。
+        event.preventDefault();
+        event.stopPropagation();
+        onContextMenu?.(event);
       }}
       {...attributes}
     >
@@ -376,12 +401,14 @@ export function TopBar({
   onOpenGlobalSearch,
   onOpenTransferStation,
   onOpenImageBrowser,
+  onOpenLinkDrop,
   externalDropTargetGroupId,
 }: {
   onContextMenuGroup: (groupId: string, x: number, y: number) => void;
   onOpenGlobalSearch: () => void;
   onOpenTransferStation: () => void;
   onOpenImageBrowser: () => void;
+  onOpenLinkDrop: () => void;
   externalDropTargetGroupId?: string | null;
 }) {
   const rawGroups = useAppStore((state) => state.groups);
@@ -395,6 +422,8 @@ export function TopBar({
   const updateDisplay = useAppStore((state) => state.updateDisplay);
   const updateBehavior = useAppStore((state) => state.updateBehavior);
   const setSettingsOpen = useAppStore((state) => state.setSettingsOpen);
+  // v260: 收件箱未读数 —— 只为顶栏一个小红点订阅快照，事件很少，不做额外选择器。
+  const linkDropUnread = useLinkDrop().unread;
   const tabSensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 14 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates })
@@ -427,7 +456,7 @@ export function TopBar({
   const [draggingClusterId, setDraggingClusterId] = useState<string | null>(null);
   const [tabSortableDragging, setTabSortableDragging] = useState(false);
   const insertIndicatorRef = useRef<HTMLDivElement | null>(null);
-  const actionOrder = useMemo(() => normalizeControlOrder(display.windowControlOrder), [display.windowControlOrder]);
+  const actionOrder = useMemo(() => resolveWindowControlOrder(display.windowControlOrder), [display.windowControlOrder]);
   const hiddenControlIds = useMemo(() => new Set(display.windowControlHidden ?? []), [display.windowControlHidden]);
   const visibleActionOrder = useMemo(() => actionOrder.filter((id) => !hiddenControlIds.has(id)), [actionOrder, hiddenControlIds]);
   const tabsRef = useRef<HTMLDivElement | null>(null);
@@ -443,6 +472,9 @@ export function TopBar({
   const [quickSettingsOpen, setQuickSettingsOpen] = useState(false);
   const [configProfilesOpen, setConfigProfilesOpen] = useState(false);
   const [multiAccountOpen, setMultiAccountOpen] = useState(false);
+  // V267：右键功能按钮弹出的「隐藏」菜单。anchor 用的是顶栏布局像素，与三个下拉面板同一套换算。
+  const [controlMenu, setControlMenu] = useState<{ anchor: WindowControlMenuAnchor; profileCount: number } | null>(null);
+  const closeControlMenu = useCallback(() => setControlMenu(null), []);
   const quickSettingsPresence = usePresenceTransition(quickSettingsOpen, experience.reduceMotion ? 0 : 170);
   const configProfilesPresence = usePresenceTransition(configProfilesOpen, experience.reduceMotion ? 0 : 170);
   const multiAccountPresence = usePresenceTransition(multiAccountOpen, experience.reduceMotion ? 0 : 220);
@@ -750,9 +782,111 @@ export function TopBar({
     if (targetGroupId) onContextMenuGroup(targetGroupId, event.clientX, event.clientY);
   }
 
+  function controlLabel(id: WindowControlId) {
+    return WINDOW_CONTROL_BY_ID.get(id)?.label ?? '这个按钮';
+  }
+
+  /** 当前配置的存档也跟着内存态写一份，否则切走再切回来隐藏状态会回弹。 */
+  function persistActiveProfileConfig() {
+    const profileId = getActiveConfigProfileId();
+    if (!profileId) return;
+    void saveConfigProfileConfig(profileId, useAppStore.getState().exportConfig())
+      .catch((error) => console.warn('[TopBar] 保存当前配置失败', error));
+  }
+
+  function handleControlContextMenu(id: WindowControlId, event: MouseEvent<HTMLButtonElement>) {
+    const bar = topbarRef.current;
+    if (!bar) return;
+    if (!canHideWindowControl(id, actionOrder, display.windowControlHidden)) {
+      // 只剩一个按钮时不给藏：藏完就没有任何入口能把设置再打开了。
+      setControlMenu(null);
+      showLauncherNotice('顶栏至少要留一个按钮，不然就没入口打开设置了。');
+      return;
+    }
+    const barRect = bar.getBoundingClientRect();
+    const zoom = bar.clientWidth ? barRect.width / bar.clientWidth : 1;
+    const meta = WINDOW_CONTROL_BY_ID.get(id);
+    setQuickSettingsOpen(false);
+    setConfigProfilesOpen(false);
+    setMultiAccountOpen(false);
+    setControlMenu({
+      anchor: {
+        id,
+        label: meta?.label ?? '这个按钮',
+        hint: meta?.hint,
+        x: (event.clientX - barRect.left) / zoom,
+        y: (event.clientY - barRect.top) / zoom,
+        viewportWidth: barRect.width / zoom,
+        viewportHeight: Math.max(160, (window.innerHeight - barRect.top) / zoom),
+      },
+      profileCount: 1,
+    });
+    void listConfigProfiles()
+      .then((profiles) => {
+        const count = Math.max(1, profiles.length);
+        setControlMenu((menu) => (menu && menu.anchor.id === id ? { ...menu, profileCount: count } : menu));
+      })
+      .catch((error) => console.warn('[TopBar] 读取配置数量失败', error));
+  }
+
+  function hideControlInCurrentConfig(id: WindowControlId) {
+    closeControlMenu();
+    updateDisplay({ windowControlHidden: addHiddenWindowControl(display.windowControlHidden, id) });
+    persistActiveProfileConfig();
+    showLauncherNotice(`已在当前配置隐藏「${controlLabel(id)}」`);
+  }
+
+  async function hideControlInAllConfigs(id: WindowControlId) {
+    closeControlMenu();
+    updateDisplay({ windowControlHidden: addHiddenWindowControl(display.windowControlHidden, id) });
+    persistActiveProfileConfig();
+    const label = controlLabel(id);
+    try {
+      const result = await hideWindowControlInOtherConfigProfiles(id, { skipProfileId: getActiveConfigProfileId() });
+      const written = 1 + result.updated;
+      if (result.failed > 0) showLauncherNotice(`已在 ${written} 个配置隐藏「${label}」，${result.failed} 个配置写入失败`);
+      else if (result.total === 0) showLauncherNotice(`只在当前配置隐藏了「${label}」（没有别的配置）`);
+      else showLauncherNotice(`已在全部 ${written} 个配置隐藏「${label}」`);
+    } catch (error) {
+      console.warn('[TopBar] 批量隐藏按钮失败', error);
+      showLauncherNotice(`当前配置已隐藏「${label}」，其余配置写入失败`);
+    }
+  }
+
+  function openControlDisplaySettings() {
+    closeControlMenu();
+    requestSettingsSection('interface', 'controls');
+  }
+
   const actionMap: Record<WindowControlId, SortableWindowActionProps> = {
     search: { id: 'search', title: '全局命令面板（Ctrl+K）', icon: <Search size={16} />, onClick: onOpenGlobalSearch },
     transfer: { id: 'transfer', title: '文件中转站', icon: <Archive size={16} />, onClick: onOpenTransferStation },
+    linkDrop: {
+      id: 'linkDrop',
+      title: 'Link Drop 收件箱',
+      className: linkDropUnread > 0 ? 'link-drop-has-unread' : '',
+      icon: (
+        <span style={{ position: 'relative', display: 'inline-flex' }}>
+          <Inbox size={16} />
+          {linkDropUnread > 0 && (
+            <span
+              aria-hidden="true"
+              style={{
+                position: 'absolute',
+                top: -3,
+                right: -4,
+                width: 8,
+                height: 8,
+                borderRadius: '50%',
+                background: 'var(--accent, #7ea2ff)',
+                boxShadow: '0 0 0 2px var(--panel, #222)',
+              }}
+            />
+          )}
+        </span>
+      ),
+      onClick: onOpenLinkDrop,
+    },
     image: { id: 'image', title: '图片浏览', icon: <Images size={16} />, onClick: onOpenImageBrowser },
     profiles: { id: 'profiles', title: '多配置', icon: <Files size={16} />, className: configProfilesOpen ? 'config-profiles-active' : '', buttonRef: (node) => { configProfilesButtonRef.current = node; }, ariaExpanded: configProfilesOpen, ariaHaspopup: 'menu', ariaControls: 'topbar-config-profiles-menu', onClick: () => { setMultiAccountOpen(false); setQuickSettingsOpen(false); setConfigProfilesOpen((open) => !open); } },
     multiAccount: { id: 'multiAccount', title: '多账号批量生成', icon: <UsersRound size={16} />, className: multiAccountOpen ? 'multi-account-active' : '', buttonRef: (node) => { multiAccountButtonRef.current = node; }, ariaExpanded: multiAccountOpen, onClick: () => { setQuickSettingsOpen(false); setConfigProfilesOpen(false); setMultiAccountOpen((open) => !open); } },
@@ -804,7 +938,13 @@ export function TopBar({
       <DndContext sensors={actionSensors} collisionDetection={closestCenter} onDragEnd={handleActionDragEnd}>
         <SortableContext items={visibleActionOrder} strategy={horizontalListSortingStrategy}>
           <div className={`topbar-actions topbar-actions-${display.windowControlStyle ?? 'round'}`} data-no-drag>
-            {visibleActionOrder.map((id) => <SortableWindowAction key={id} {...actionMap[id]} />)}
+            {visibleActionOrder.map((id) => (
+              <SortableWindowAction
+                key={id}
+                {...actionMap[id]}
+                onContextMenu={(event) => handleControlContextMenu(id, event)}
+              />
+            ))}
           </div>
         </SortableContext>
       </DndContext>
@@ -825,6 +965,16 @@ export function TopBar({
         />
       )}
       {multiAccountPresence.rendered && <MultiAccountDialog closing={multiAccountPresence.closing} panelRef={(node) => { multiAccountPanelRef.current = node; }} onClose={() => setMultiAccountOpen(false)} />}
+      {controlMenu && (
+        <WindowControlMenu
+          anchor={controlMenu.anchor}
+          profileCount={controlMenu.profileCount}
+          onHideCurrent={hideControlInCurrentConfig}
+          onHideAll={(id) => { void hideControlInAllConfigs(id); }}
+          onOpenSettings={openControlDisplaySettings}
+          onClose={closeControlMenu}
+        />
+      )}
     </header>
   );
 }

@@ -166,6 +166,15 @@ export function NoteSettingsSection({ notes, onChangeNotes }: NoteSettingsSectio
           <input type="checkbox" checked={notes.wrap !== false} onChange={(event) => onChangeNotes({ wrap: event.target.checked })} />
           自动换行
         </label>
+        <label
+          className="check-row"
+          data-settings-target="note-phone-flags"
+          data-settings-focus="输入国际区号时自动加国旗"
+          title="在便签里敲 +86 / +852 这类国际区号，会在区号前补上对应国家或地区的国旗，号码本身一个字符都不动。已有号码可以用便签右键的「给号码加国旗」一次性补齐。"
+        >
+          <input type="checkbox" checked={notes.phoneFlags !== false} onChange={(event) => onChangeNotes({ phoneFlags: event.target.checked })} />
+          输入国际区号时自动加国旗
+        </label>
         <div className="field-row">
           <label>行号开关范围</label>
           <div className="segmented segmented-wide">

@@ -1,12 +1,13 @@
+import { COLOR_PRESETS } from '../../lib/colorPresets';
 import { invoke } from '@tauri-apps/api/core';
-import { ChevronRight, ClipboardCopy, ExternalLink, FolderOpen, Maximize2, Palette, Pencil } from 'lucide-react';
+import { ChevronRight, ClipboardCopy, ExternalLink, Eye, EyeOff, FolderOpen, Maximize2, Palette, Pencil, Trash2 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import type { ContextMenuState } from '../../types';
 import { useAppStore } from '../../stores/appStore';
-import { resolveHtmlPageName } from '../../lib/htmlFolder';
+import { isHtmlPageHidden, resolveHtmlPageName, trashHtmlPage } from '../../lib/htmlFolder';
 import { launchHtmlPage } from '../../lib/launchShortcut';
 import { showLauncherNotice } from '../../lib/notify';
-import { uiAlert, uiPrompt } from '../../lib/uiDialog';
+import { uiAlert, uiConfirm, uiPrompt } from '../../lib/uiDialog';
 import { writeTextToClipboard } from '../../lib/clipboardText';
 import { useSmartMenuPosition } from './useSmartMenuPosition';
 
@@ -23,24 +24,16 @@ interface HtmlPageContextMenuProps {
   onClose: () => void;
 }
 
-// 与父目录 / 子目录 / 项目卡片共用同一套色板，四处观感一致。
-const HTML_PAGE_COLOR_PRESETS = [
-  { label: '默认', value: '' },
-  { label: '琥珀', value: '#f59e0b' },
-  { label: '青绿', value: '#10b981' },
-  { label: '天蓝', value: '#0ea5e9' },
-  { label: '紫色', value: '#8b5cf6' },
-  { label: '玫红', value: '#ec4899' },
-  { label: '珊瑚', value: '#f97316' },
-  { label: '石墨', value: '#64748b' },
-] as const;
 
 export function HtmlPageContextMenu({ menu, onClose }: HtmlPageContextMenuProps) {
   const groups = useAppStore((state) => state.groups);
   const pages = useAppStore((state) => state.getHtmlPages(menu.directoryId));
   const setHtmlPageName = useAppStore((state) => state.setHtmlPageName);
   const setHtmlPageColor = useAppStore((state) => state.setHtmlPageColor);
+  const setHtmlPageHidden = useAppStore((state) => state.setHtmlPageHidden);
   const clearHtmlCardSize = useAppStore((state) => state.clearHtmlCardSize);
+  const forgetHtmlPageConfig = useAppStore((state) => state.forgetHtmlPageConfig);
+  const refreshHtmlFolder = useAppStore((state) => state.refreshHtmlFolder);
   const [openSubmenu, setOpenSubmenu] = useState<'color' | null>(null);
   const { ref, style, submenuClassName } = useSmartMenuPosition(menu.x, menu.y, 8, 300);
 
@@ -57,6 +50,7 @@ export function HtmlPageContextMenu({ menu, onClose }: HtmlPageContextMenuProps)
 
   const title = resolveHtmlPageName(directory, page);
   const color = directory.htmlColors?.[page.path];
+  const hidden = isHtmlPageHidden(directory, page.path);
 
   function openPage() {
     onClose();
@@ -102,6 +96,20 @@ export function HtmlPageContextMenu({ menu, onClose }: HtmlPageContextMenuProps)
     applyColor(next);
   }
 
+  /** v196: 把这张卡从卡片墙收起来 / 再放回来（磁盘上的页面一直不动）。 */
+  function toggleHidden() {
+    const next = !hidden;
+    setHtmlPageHidden(menu.directoryId, menu.pagePath, next);
+    if (next) {
+      showLauncherNotice(directory!.htmlView?.showHidden
+        ? `已隐藏：${title}（还留在「显示隐藏项目」里）`
+        : `已隐藏：${title}，点卡片墙工具栏的「显示隐藏项目」可以找回`);
+    } else {
+      showLauncherNotice(`已取消隐藏：${title}`);
+    }
+    onClose();
+  }
+
   async function copyText(value: string, label: string) {
     try {
       await writeTextToClipboard(value);
@@ -109,6 +117,42 @@ export function HtmlPageContextMenu({ menu, onClose }: HtmlPageContextMenuProps)
     } catch (error) {
       void uiAlert(`复制失败：${String(error)}`);
     }
+    onClose();
+  }
+
+  /**
+   * v243: 删掉这张卡对应的页面文件（送回收站，可恢复）。
+   *
+   * 只删这一张、只认 .html / .htm；「必须在根目录里」的校验在 Rust 侧。
+   * 删完顺手清掉这张卡的改名 / 颜色 / 隐藏 / 尺寸配置 —— 否则同名页面（尤其 index.html）
+   * 以后再解压回来会直接继承旧设定，看着像「删掉又自己长回来」。
+   */
+  async function deletePage() {
+    const target = page!;
+    const ok = await uiConfirm(
+      `确定删除「${title}」吗？\n${target.path}\n文件会被送入回收站，可从回收站恢复。`,
+      '删除页面',
+    );
+    if (!ok) {
+      onClose();
+      return;
+    }
+    const root = directory!.htmlPath ?? '';
+    if (!root) {
+      await uiAlert('这个目录没有记录 HTML 路径，定位不到页面文件。');
+      onClose();
+      return;
+    }
+    try {
+      await trashHtmlPage(root, target.path);
+    } catch (error) {
+      await uiAlert(`删除失败：${String(error)}`);
+      onClose();
+      return;
+    }
+    forgetHtmlPageConfig(menu.directoryId, target.path);
+    showLauncherNotice(`已删除并送进回收站：${title}`);
+    void refreshHtmlFolder(menu.directoryId);
     onClose();
   }
 
@@ -144,8 +188,8 @@ export function HtmlPageContextMenu({ menu, onClose }: HtmlPageContextMenuProps)
       >
         <span>卡片颜色</span><ChevronRight size={14} />
         {openSubmenu === 'color' && (
-          <div className="menu-surface directory-submenu small-submenu">
-            {HTML_PAGE_COLOR_PRESETS.map((preset) => (
+          <div className="menu-surface directory-submenu small-submenu color-preset-submenu">
+            {COLOR_PRESETS.map((preset) => (
               <div
                 className="menu-item"
                 key={preset.label}
@@ -191,12 +235,32 @@ export function HtmlPageContextMenu({ menu, onClose }: HtmlPageContextMenuProps)
       >
         <span>恢复默认大小</span><Maximize2 size={14} />
       </div>
+      <div
+        className="menu-item"
+        title={hidden
+          ? '让这张卡片重新回到卡片墙'
+          : '暂时从卡片墙收起来；文件还在磁盘上，随时能从「显示隐藏项目」找回'}
+        onMouseEnter={() => setOpenSubmenu(null)}
+        onClick={toggleHidden}
+      >
+        <span>{hidden ? '取消隐藏' : '隐藏这张卡片'}</span>
+        {hidden ? <Eye size={14} /> : <EyeOff size={14} />}
+      </div>
       <div className="menu-separator" />
       <div className="menu-item" onMouseEnter={() => setOpenSubmenu(null)} onClick={() => void copyText(title, '名称')}>
         <span>复制名称</span><ClipboardCopy size={14} />
       </div>
       <div className="menu-item" onMouseEnter={() => setOpenSubmenu(null)} onClick={() => void copyText(page.path, '路径')}>
         <span>复制路径</span><ClipboardCopy size={14} />
+      </div>
+      <div className="menu-separator" />
+      <div
+        className="menu-item danger"
+        title="把这张卡对应的页面文件送进回收站（可从回收站恢复）"
+        onMouseEnter={() => setOpenSubmenu(null)}
+        onClick={() => void deletePage()}
+      >
+        <span>删除页面</span><Trash2 size={14} />
       </div>
     </div>
   );

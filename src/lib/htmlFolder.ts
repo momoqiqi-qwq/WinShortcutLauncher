@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import type { Directory, HtmlCardSize, HtmlViewSettings } from '../types';
+import { getDirectoryContentKind } from './directoryLinks';
 
 /**
  * 「HTML 子目录」= 用户自选根目录里的 .html / .htm 页面画廊（v173）。
@@ -32,7 +33,7 @@ export const HTML_CARD_MAX_WIDTH = 1600;
 export const HTML_CARD_MAX_HEIGHT = 1200;
 
 export function isHtmlDirectory(directory?: Directory | null): boolean {
-  return (directory?.kind ?? 'normal') === 'html';
+  return getDirectoryContentKind(directory) === 'html';
 }
 
 /** HTML 目录的根路径；未配置时返回空串。 */
@@ -42,6 +43,35 @@ export function getHtmlPath(directory?: Directory | null): string {
 
 export function hasHtmlPath(directory?: Directory | null): boolean {
   return isHtmlDirectory(directory) && Boolean(getHtmlPath(directory));
+}
+
+export function normalizeHtmlOrder(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const paths = [...new Set(value.filter((path): path is string => typeof path === 'string')
+    .map((path) => path.trim()).filter(Boolean))];
+  return paths.length ? paths : undefined;
+}
+
+/** 新扫描到的页面追加在已排序页面后，失效路径不产生占位卡片。 */
+export function sortHtmlPages(pages: HtmlPage[], order?: string[]): HtmlPage[] {
+  if (!order?.length) return pages;
+  const ranks = new Map(order.map((path, index) => [path, index]));
+  return [...pages].sort((a, b) => (ranks.get(a.path) ?? order.length) - (ranks.get(b.path) ?? order.length));
+}
+
+/** 只重排可见卡片所在的槽位，搜索或隐藏掉的页面保持原位。 */
+export function moveVisibleHtmlPage(
+  pages: HtmlPage[], visiblePaths: string[], activePath: string, overPath: string,
+): string[] {
+  const paths = pages.map((page) => page.path);
+  const visible = new Set(visiblePaths);
+  const moving = paths.filter((path) => visible.has(path));
+  const from = moving.indexOf(activePath);
+  const to = moving.indexOf(overPath);
+  if (from < 0 || to < 0 || from === to) return paths;
+  moving.splice(to, 0, moving.splice(from, 1)[0]);
+  let index = 0;
+  return paths.map((path) => visible.has(path) ? moving[index++] : path);
 }
 
 /** 从路径里取最后一段作为展示用名称。 */
@@ -80,6 +110,7 @@ export function resolveHtmlView(directory: Directory | null | undefined): Requir
     preview: view?.preview ?? true,
     previewScale: view?.previewScale ?? 'fit',
     recursive: view?.recursive ?? true,
+    showHidden: view?.showHidden ?? false,
   };
 }
 
@@ -93,6 +124,8 @@ export interface HtmlCopyResult {
   copied: string[];
   /** 被跳过的来源，附带原因，直接拿来提示用户。 */
   skipped: string[];
+  /** v176: 包含文件夹时需要递归扫描，才能展示其中的页面。 */
+  containsFolders?: boolean;
 }
 
 /**
@@ -102,6 +135,16 @@ export interface HtmlCopyResult {
  */
 export function copyHtmlIntoFolder(path: string, sources: string[]): Promise<HtmlCopyResult> {
   return invoke<HtmlCopyResult>('copy_html_into_folder', { path, sources });
+}
+
+/**
+ * v243: 把一张页面卡片对应的文件送进回收站（可从回收站恢复）。
+ *
+ * 删的是页面文件本身；这张卡留下的显示名 / 颜色 / 隐藏 / 尺寸配置由调用方顺手清掉，
+ * 根目录与目标路径都要过 Rust 侧的「必须在根目录内」校验。
+ */
+export function trashHtmlPage(root: string, pagePath: string): Promise<void> {
+  return invoke<void>('trash_html_page', { path: root, pagePath });
 }
 
 /**
@@ -123,6 +166,16 @@ export function resolveHtmlPageName(directory: Directory | null | undefined, pag
 export function resolveHtmlPageColor(directory: Directory | null | undefined, page: HtmlPage): string | undefined {
   const color = directory?.htmlColors?.[page.path]?.trim();
   return color || undefined;
+}
+
+/**
+ * v196: 这张卡片是否被用户隐藏。
+ *
+ * 隐藏只记在目录配置里（`htmlHidden`），页面本身还在磁盘上、还在扫描结果里，
+ * 所以卡片墙的「显示隐藏项目」开关随时能把它们原样放回来。
+ */
+export function isHtmlPageHidden(directory: Directory | null | undefined, pagePath: string): boolean {
+  return Boolean(directory?.htmlHidden?.[pagePath]);
 }
 
 export function listHtmlFolder(path: string, recursive = true): Promise<HtmlPage[]> {

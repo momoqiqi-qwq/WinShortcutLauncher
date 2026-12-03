@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import type { Directory, ShortcutItem } from '../types';
+import { getDirectoryContentKind } from './directoryLinks';
 import {
   folderMirrorEntriesToItems,
   folderMirrorItemId,
@@ -26,7 +27,7 @@ export { START_MENU_ITEM_PREFIX };
 export const START_MENU_DEFAULT_NAME = '开始菜单';
 
 export function isStartMenuDirectory(directory?: Directory | null): boolean {
-  return (directory?.kind ?? 'normal') === 'startMenu';
+  return getDirectoryContentKind(directory) === 'startMenu';
 }
 
 export function isStartMenuItemId(itemId: string): boolean {

@@ -190,26 +190,49 @@ button:disabled,
 }
 
 .compact-settings-header {
-  padding: 14px 18px;
+  padding: 10px 18px;
+  align-items: center;
+  gap: 16px;
 }
 
 .settings-layout {
   min-height: 0;
+  position: relative;
   display: grid;
-  grid-template-columns: 150px minmax(0, 1fr);
+  /* v179: 分类宽度可拖动，默认 150px；变量由 SettingsPanel 内联写入。 */
+  grid-template-columns: var(--settings-nav-width, 150px) minmax(0, 1fr);
   border-top: 1px solid var(--border);
 }
 
 .settings-nav {
+  position: relative;
+  isolation: isolate;
   padding: 12px 8px;
   background: color-mix(in srgb, var(--panel-2), var(--bg) 16%);
   border-right: 1px solid var(--border);
   display: flex;
   flex-direction: column;
   gap: 6px;
+  /* v183: 搜索框回到侧边栏的滚动内容里 —— 滚动分类时它跟着一起滚走，不再常驻在顶部压着列表。 */
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain;
 }
 
-.settings-nav button {
+.settings-nav-list {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  /* v183: 不再自己滚（滚动交给 .settings-nav），高度跟着内容走，搜索区就成了列表的第一项。 */
+  flex: 0 0 auto;
+  gap: 6px;
+  min-width: 0;
+  padding: 4px;
+  overflow: visible;
+}
+
+.settings-nav-list > button {
   height: 40px;
   border-radius: 10px;
   display: flex;
@@ -222,15 +245,83 @@ button:disabled,
   text-align: left;
 }
 
-.settings-nav button:hover {
+.settings-nav-list > button:hover {
   background: color-mix(in srgb, var(--accent), transparent 88%);
 }
 
-.settings-nav button.active {
+.settings-nav-list > button.active {
   background: var(--accent);
   color: white;
   font-weight: 800;
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent), transparent 78%);
+}
+
+/* v179 ===== 分类光标：选中态由一个滑动高亮块表现（参考时间管理器 selectionGlow） ===== */
+.settings-nav-cursor {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  border-radius: 10px;
+  background: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent), transparent 78%);
+  opacity: 0;
+  pointer-events: none;
+  z-index: 0;
+  transition: opacity 0.18s ease;
+  will-change: transform, width, height;
+}
+
+.settings-nav-cursor.on {
+  opacity: 1;
+}
+
+/* 光标接管选中态时，按钮自己不再上色，只保留文字层级。 */
+.settings-nav-list.has-nav-cursor > button {
+  position: relative;
+  z-index: 1;
+}
+
+.settings-nav-list.has-nav-cursor > button.active,
+.settings-nav-list.has-nav-cursor > button.active:hover {
+  background: transparent;
+  box-shadow: none;
+}
+
+/* v179 ===== 分类宽度拖拽手柄 ===== */
+.settings-nav-resizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(var(--settings-nav-width, 150px) - 4px);
+  width: 9px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: col-resize;
+  z-index: 6;
+  touch-action: none;
+}
+
+.settings-nav-resizer::after {
+  content: '';
+  position: absolute;
+  inset: 10px 4px;
+  border-radius: 999px;
+  /* 常态就淡淡可见，不然没人知道这里能拖。 */
+  background: color-mix(in srgb, var(--accent), transparent 82%);
+  transition: background 0.16s ease;
+}
+
+.settings-nav-resizer:hover::after,
+.settings-nav-resizer.is-dragging::after {
+  background: color-mix(in srgb, var(--accent), transparent 30%);
+}
+
+body.settings-nav-resizing {
+  cursor: col-resize;
+  user-select: none;
 }
 
 .settings-content {
@@ -263,17 +354,32 @@ button:disabled,
 @media (max-width: 760px) {
   .settings-layout {
     grid-template-columns: 1fr;
+    grid-template-rows: auto minmax(0, 1fr);
   }
 
   .settings-nav {
-    flex-direction: row;
-    overflow-x: auto;
     border-right: 0;
     border-bottom: 1px solid var(--border);
+    /* v183: 单列（分类横排）时侧栏自己不再滚，交给横排列表。 */
+    overflow: hidden;
+    scrollbar-gutter: auto;
   }
 
-  .settings-nav button {
+  .settings-nav-list {
+    flex-direction: row;
     flex: 0 0 auto;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-gutter: auto;
+  }
+
+  .settings-nav-list > button {
+    flex: 0 0 auto;
+  }
+
+  /* 单列（分类横排）时不需要拖拽手柄。 */
+  .settings-nav-resizer {
+    display: none;
   }
 }
 
@@ -354,18 +460,15 @@ button:disabled,
   user-select: none;
 }
 
-.settings-title-block {
+.settings-brand-logo {
+  display: block;
+  width: 156px;
+  height: 74px;
+  max-width: calc(100% - 48px);
   min-width: 0;
-}
-
-.settings-title-line {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.settings-title-line h2 {
-  margin: 0 0 5px;
+  object-fit: contain;
+  object-position: left center;
+  user-select: none;
 }
 
 .settings-resize-hint {
@@ -661,61 +764,108 @@ button:disabled,
   font-size: 12px;
 }
 
+/* v264: 「右上角功能按钮」上方的实时预览。
+   预览渲染的是顶栏那 13 个真实按钮（顺序、图标都一样），开关一动它们就收放：
+   关掉的按钮不卸载，只把宽高和外边距收成 0 再淡出，旁边的按钮才会平滑地挤过来；
+   如果直接卸载，整排会瞬间重排，看不见「挤」的过程。
+   间距用 margin-right 而不是 container gap —— gap 不会随 0 宽元素消失。 */
 .window-control-preview {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--window-control-gap, 8px);
+  align-content: flex-start;
+  max-width: 100%;
+  column-gap: 0;
+  row-gap: var(--window-control-gap, 8px);
   padding: 10px;
   border: 1px solid var(--border);
   border-radius: 14px;
   background: var(--panel-2);
+  min-height: calc(var(--window-control-size, 34px) + 20px);
 }
 
-.window-control-preview span {
-  width: var(--window-control-size, 34px);
-  height: var(--window-control-size, 34px);
+.window-control-preview-item {
+  position: relative;
+  flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  width: var(--window-control-size, 34px);
+  height: var(--window-control-size, 34px);
+  margin-right: var(--window-control-gap, 8px);
+  overflow: hidden;
   background: var(--panel);
   color: var(--text);
   border: 1px solid var(--border);
+  opacity: 1;
+  transform: scale(1);
+  transition:
+    width 260ms cubic-bezier(.22, 1, .36, 1),
+    height 260ms cubic-bezier(.22, 1, .36, 1),
+    margin-right 260ms cubic-bezier(.22, 1, .36, 1),
+    border-width 260ms ease,
+    opacity 170ms ease,
+    transform 260ms cubic-bezier(.22, 1, .36, 1);
 }
 
-.window-control-preview-round span {
+.window-control-preview-item > svg {
+  flex: 0 0 auto;
+  transition: transform 240ms cubic-bezier(.16, 1, .3, 1), opacity 160ms ease;
+}
+
+.window-control-preview-item:hover > svg {
+  transform: translateY(-1px) scale(1.06);
+}
+
+/* 关掉的按钮：收成 0×0，边框也一起收，否则会剩 2px 的空壳把邻居顶开。 */
+.window-control-preview .window-control-preview-item[data-visible="false"] {
+  width: 0;
+  height: 0;
+  margin-right: 0;
+  border-width: 0;
+  opacity: 0;
+  transform: scale(.3);
+  pointer-events: none;
+}
+
+.window-control-preview .window-control-preview-item[data-visible="false"] > svg {
+  opacity: 0;
+  transform: scale(.4);
+}
+
+.window-control-preview-round .window-control-preview-item {
   border-radius: 999px;
 }
 
-.window-control-preview-square span {
+.window-control-preview-square .window-control-preview-item {
   border-radius: 6px;
 }
 
-.window-control-preview-bar span {
+.window-control-preview-bar .window-control-preview-item {
   width: calc(var(--window-control-size, 34px) * 1.6);
   height: calc(var(--window-control-size, 34px) * 0.72);
   border-radius: 8px;
 }
 
-.window-control-preview-pad {
-  display: grid;
-  grid-template-columns: repeat(2, var(--window-control-size, 34px));
-  grid-auto-rows: var(--window-control-size, 34px);
-  gap: var(--window-control-gap, 8px);
-  width: max-content;
-  padding: max(8px, calc(var(--window-control-size, 34px) * 0.22));
-  border-radius: max(18px, calc(var(--window-control-size, 34px) * 0.5));
-  background: linear-gradient(145deg, rgba(255,255,255,.08), rgba(0,0,0,.16)), color-mix(in srgb, var(--text), transparent 88%);
+/* 横条整体更矮，最小高度也要跟着降，否则关掉一半按钮后会留一条空带。 */
+.window-control-preview-bar {
+  min-height: calc(var(--window-control-size, 34px) * 0.72 + 20px);
 }
 
-.window-control-preview-pad span {
+/* 四宫格：跟顶栏一样一行 3 个，超出的换行。宽度写死成 3 格 = 换行位置才稳定。 */
+.window-control-preview-pad {
+  --window-control-preview-inset: max(8px, calc(var(--window-control-size, 34px) * .22));
+  max-width: calc(3 * (var(--window-control-size, 34px) + var(--window-control-gap, 8px)) + 2 * var(--window-control-preview-inset) + 2px);
+  padding: var(--window-control-preview-inset);
+  border-radius: max(18px, calc(var(--window-control-size, 34px) * 0.5));
+  background: linear-gradient(145deg, rgba(255,255,255,.08), rgba(0,0,0,.16)), color-mix(in srgb, var(--text), transparent 88%);
+  min-height: 0;
+}
+
+.window-control-preview-pad .window-control-preview-item {
   border-radius: max(10px, calc(var(--window-control-size, 34px) * 0.28));
   background: color-mix(in srgb, var(--panel-2), transparent 8%);
 }
-
-.window-control-preview-pad span:nth-child(3) { order: 1; }
-.window-control-preview-pad span:nth-child(4) { order: 2; }
-.window-control-preview-pad span:nth-child(1) { order: 3; }
-.window-control-preview-pad span:nth-child(2) { order: 4; }
 
 .background-settings-preview {
   margin-top: 12px;
@@ -1073,7 +1223,7 @@ button:disabled,
   font-size: 11px;
 }
 
-.settings-nav.compact button {
+.settings-nav.compact .settings-nav-list > button {
   min-height: 31px;
   padding-top: 5px;
   padding-bottom: 5px;
@@ -1081,12 +1231,10 @@ button:disabled,
 }
 
 .settings-nav-search-wrap {
-  position: sticky;
-  top: 0;
-  z-index: 2;
+  position: relative;
+  flex: 0 0 auto;
+  min-width: 0;
   padding: 6px 5px 8px;
-  background: color-mix(in srgb, var(--panel) 92%, transparent);
-  backdrop-filter: blur(8px);
 }
 
 .settings-nav-search {
@@ -1207,6 +1355,21 @@ button:disabled,
   color: var(--muted);
 }
 
+/* v186: 自检页里把「高于 Medium」的实例手动换成标准权限 */
+.diagnostic-integrity-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+
+.diagnostic-integrity-actions .settings-hint {
+  margin: 0;
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
 .diagnostic-issue-list {
   display: grid;
   gap: 9px;
@@ -1261,12 +1424,6 @@ button:disabled,
   background: var(--panel-2);
 }
 
-.settings-nav-search-wrap {
-  position: sticky;
-  top: 0;
-  z-index: 3;
-}
-
 .settings-nav-search-clear {
   position: absolute;
   right: 9px;
@@ -1274,6 +1431,10 @@ button:disabled,
   transform: translateY(-50%);
   width: 22px;
   height: 22px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
   border: 0;
   border-radius: 999px;
   color: var(--muted);
@@ -1690,7 +1851,11 @@ button:disabled,
   gap: 4px;
 }
 
-.settings-panel-constrained .settings-nav button {
+.settings-panel-constrained .settings-nav-list {
+  gap: 4px;
+}
+
+.settings-panel-constrained .settings-nav-list > button {
   min-height: 32px;
   height: 32px;
   padding: 0 9px;
@@ -2051,13 +2216,14 @@ button:disabled,
 
 /* v85: fixed centered settings window with independently scrollable navigation/content. */
 .settings-nav {
+  min-width: 0;
   min-height: 0;
-  overflow-y: auto;
+  /* v183: 侧栏整体滚动（搜索区参与滚动），横向仍裁切。 */
   overflow-x: hidden;
-  scrollbar-gutter: stable;
+  overflow-y: auto;
 }
 
-.settings-nav > button {
+.settings-nav-list > button {
   flex: 0 0 auto;
 }
 
@@ -2105,8 +2271,7 @@ button:disabled,
     backdrop-filter: blur(8px);
   }
 
-  .settings-background-enabled .floating-settings-panel .settings-section,
-  .settings-background-enabled .floating-settings-panel .settings-nav-search-wrap {
+  .settings-background-enabled .floating-settings-panel .settings-section {
     background: color-mix(in srgb, var(--panel-solid, var(--panel)) var(--settings-panel-alpha, 90%), transparent);
     backdrop-filter: blur(6px);
   }
@@ -2610,16 +2775,14 @@ button:disabled,
   -webkit-backdrop-filter: blur(var(--settings-glass-blur, 22px)) saturate(var(--settings-glass-saturation, 1.32));
 }
 
-.settings-glass-enabled .floating-settings-panel .settings-section,
-.settings-glass-enabled .floating-settings-panel .settings-nav-search-wrap {
+.settings-glass-enabled .floating-settings-panel .settings-section {
   border-color: color-mix(in srgb, white 22%, var(--border));
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, .12);
 }
 
 .settings-glass-enabled .floating-settings-panel .settings-header,
 .settings-glass-enabled .floating-settings-panel .settings-footer-bar,
-.settings-glass-enabled .floating-settings-panel .settings-section,
-.settings-glass-enabled .floating-settings-panel .settings-nav-search-wrap {
+.settings-glass-enabled .floating-settings-panel .settings-section {
   background: color-mix(in srgb, var(--panel-solid, var(--panel)) var(--settings-panel-alpha, 90%), transparent);
 }
 
@@ -3043,7 +3206,7 @@ button:disabled,
 /* v131: slightly smoother settings interactions without changing behavior. */
 .experience-toggle-card,
 .settings-collapse-header,
-.settings-nav > button,
+.settings-nav-list > button,
 .settings-panel .btn-primary,
 .settings-panel .btn-secondary,
 .settings-panel .btn-danger,
@@ -3132,7 +3295,7 @@ button:disabled,
   color: var(--colorful-text-strong);
 }
 
-.app-shell.colorful-text-enabled .settings-nav > button:not(.active) span,
+.app-shell.colorful-text-enabled .settings-nav-list > button:not(.active) span,
 .app-shell.colorful-text-enabled .field-row label,
 .app-shell.colorful-text-enabled .settings-subtitle {
   color: var(--colorful-text-soft);
@@ -3145,3 +3308,53 @@ button:disabled,
 .app-shell.rainbow-text-settings .settings-panel .settings-nav button span {
   color: transparent !important;
 }
+
+/* ===== v179 设置界面字号（--settings-text-scale = 整体字号 × 设置界面字号/12） =====
+   这里只乘主要的文字层级：不给所有 10px 徽标都乘，避免小卡片挤爆；
+   字号倍率由 App.tsx 的 shellStyle 写入，滑杆调整后立刻生效。 */
+.floating-settings-panel {
+  font-size: calc(13px * var(--settings-text-scale, 1));
+}
+
+.floating-settings-panel .settings-header h2 {
+  font-size: calc(22px * var(--settings-text-scale, 1));
+}
+
+.floating-settings-panel .settings-title-block p,
+.floating-settings-panel .settings-section > p,
+.floating-settings-panel .settings-hint {
+  font-size: calc(12px * var(--settings-text-scale, 1));
+}
+
+.floating-settings-panel .settings-section h3 {
+  font-size: calc(16px * var(--settings-text-scale, 1));
+}
+
+.floating-settings-panel .settings-collapse-title {
+  font-size: calc(14px * var(--settings-text-scale, 1));
+}
+
+.floating-settings-panel .settings-nav button,
+.floating-settings-panel .settings-nav-search {
+  font-size: calc(13px * var(--settings-text-scale, 1));
+}
+
+.floating-settings-panel .field-row label {
+  font-size: calc(12px * var(--settings-text-scale, 1));
+}
+
+.floating-settings-panel .experience-toggle-copy strong {
+  font-size: calc(13px * var(--settings-text-scale, 1));
+}
+
+.floating-settings-panel .experience-toggle-copy small,
+.floating-settings-panel .settings-section small {
+  font-size: calc(11.5px * var(--settings-text-scale, 1));
+}
+
+.floating-settings-panel input:not([type='range']),
+.floating-settings-panel select,
+.floating-settings-panel textarea {
+  font-size: calc(13px * var(--settings-text-scale, 1));
+}
+

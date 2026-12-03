@@ -51,12 +51,12 @@ struct TitleCacheEntry {
 }
 
 #[derive(Default)]
-struct InFlightString {
+pub(super) struct InFlightString {
   result: Mutex<Option<Result<String, String>>>,
   ready: Condvar,
 }
 
-type InFlightMap = Mutex<HashMap<String, Arc<InFlightString>>>;
+pub(super) type InFlightMap = Mutex<HashMap<String, Arc<InFlightString>>>;
 
 static HTTP_CLIENT: OnceLock<Client> = OnceLock::new();
 static TITLE_CACHE: OnceLock<Mutex<HashMap<String, TitleCacheEntry>>> = OnceLock::new();
@@ -90,7 +90,7 @@ fn http_client() -> Result<&'static Client, String> {
   HTTP_CLIENT.get().ok_or_else(|| "HTTP client 初始化失败".to_string())
 }
 
-fn launcher_cache_dir() -> PathBuf {
+pub(super) fn launcher_cache_dir() -> PathBuf {
   #[cfg(target_os = "windows")]
   {
     if let Ok(appdata) = env::var("APPDATA") {
@@ -107,7 +107,7 @@ fn title_cache_path() -> PathBuf {
   launcher_cache_dir().join("website_titles.json")
 }
 
-fn now_ms() -> u64 {
+pub(super) fn now_ms() -> u64 {
   SystemTime::now()
     .duration_since(UNIX_EPOCH)
     .unwrap_or_default()
@@ -422,7 +422,7 @@ fn append_refresh_token(url: String, force_refresh: bool) -> String {
   format!("{}{}yue_refresh={}", url, separator, now_ms())
 }
 
-fn dedupe_string<F>(key: String, map: &'static InFlightMap, operation: F) -> Result<String, String>
+pub(super) fn dedupe_string<F>(key: String, map: &'static InFlightMap, operation: F) -> Result<String, String>
 where
   F: FnOnce() -> Result<String, String>,
 {
@@ -479,82 +479,179 @@ fn find_ascii_ci(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 }
 
 fn charset_from_content_type(content_type: &str) -> Option<String> {
-  let lower = content_type.to_ascii_lowercase();
-  let position = lower.find("charset=")?;
-  let rest = lower[position + "charset=".len()..].trim_start_matches(['"', '\'']);
-  let label = rest
-    .split(['"', '\'', ';', ' ', ','])
-    .next()
-    .unwrap_or("")
-    .trim();
-  (!label.is_empty()).then(|| label.to_string())
+  content_type.split(';').skip(1).find_map(|parameter| {
+    let (name, value) = parameter.split_once('=')?;
+    if !name.trim().eq_ignore_ascii_case("charset") {
+      return None;
+    }
+    let label = value.trim().trim_matches(['"', '\'']).trim();
+    (!label.is_empty()).then(|| label.to_string())
+  })
+}
+
+/// 标签终点必须跳过引号内的 `>`，也能识别分块尚未收全的标签。
+fn title_tag_end(bytes: &[u8], start: usize) -> Option<usize> {
+  let mut quote = None;
+  for (index, byte) in bytes.iter().copied().enumerate().skip(start) {
+    match (quote, byte) {
+      (Some(open), value) if open == value => quote = None,
+      (None, b'"' | b'\'') => quote = Some(byte),
+      (None, b'>') => return Some(index),
+      _ => {}
+    }
+  }
+  None
+}
+
+fn title_tag_name(tag: &[u8]) -> &[u8] {
+  let start = if tag.get(1) == Some(&b'/') { 2 } else { 1 };
+  let end = tag.iter().enumerate().skip(start)
+    .find(|(_, byte)| byte.is_ascii_whitespace() || matches!(**byte, b'/' | b'>'))
+    .map(|(index, _)| index).unwrap_or(tag.len());
+  &tag[start.min(tag.len())..end]
+}
+
+fn find_title_closing_tag(buffer: &[u8], start: usize, name: &[u8]) -> Option<(usize, usize)> {
+  let mut marker = b"</".to_vec();
+  marker.extend_from_slice(name);
+  let mut cursor = start;
+  while let Some(relative) = find_ascii_ci(&buffer[cursor..], &marker) {
+    let close_start = cursor + relative;
+    let close_end = title_tag_end(buffer, close_start)?;
+    if title_tag_name(&buffer[close_start..=close_end]).eq_ignore_ascii_case(name) {
+      return Some((close_start, close_end));
+    }
+    cursor = close_end + 1;
+  }
+  None
 }
 
 fn sniff_charset(head: &[u8]) -> Option<String> {
-  let text = String::from_utf8_lossy(head).to_ascii_lowercase();
-  let position = text.find("charset=")?;
-  let rest = text[position + "charset=".len()..].trim_start_matches(['"', '\'']);
-  let label = rest
-    .split(['"', '\'', ';', ' ', '/', '>'])
-    .next()
-    .unwrap_or("")
-    .trim();
-  (!label.is_empty()).then(|| label.to_string())
+  let text = String::from_utf8_lossy(head);
+  let bytes = text.as_bytes();
+  let mut cursor = 0;
+  while let Some(relative) = bytes[cursor..].iter().position(|byte| *byte == b'<') {
+    let start = cursor + relative;
+    if bytes[start..].starts_with(b"<!--") {
+      cursor = start + 4 + find_ascii_ci(&bytes[start + 4..], b"-->")? + 3;
+      continue;
+    }
+    let end = title_tag_end(bytes, start)?;
+    cursor = end + 1;
+    let name = title_tag_name(&bytes[start..=end]);
+    if name.eq_ignore_ascii_case(b"script") || name.eq_ignore_ascii_case(b"style") {
+      cursor = find_title_closing_tag(bytes, cursor, name)?.1 + 1;
+      continue;
+    }
+    if !name.eq_ignore_ascii_case(b"meta") {
+      continue;
+    }
+    let attrs = parse_tag_attributes(&text[start..end]);
+    if let Some((_, label)) = attrs.iter().find(|(key, value)| key == "charset" && !value.trim().is_empty()) {
+      return Some(label.trim().to_string());
+    }
+    if let Some((_, content)) = attrs.iter().find(|(key, _)| key == "content") {
+      if let Some(label) = charset_from_content_type(content) {
+        return Some(label);
+      }
+    }
+  }
+  None
 }
 
-/// v156：按页面声明的编码解码标题。国内站点大量是 GBK/GB18030，按 UTF-8 硬解会成乱码。
+/// 按页面声明的编码解码标题，HTTP 声明优先，其次 meta 声明，最后 UTF-8。
 fn resolve_encoding(content_type: &str, head: &[u8]) -> &'static encoding_rs::Encoding {
   charset_from_content_type(content_type)
-    .or_else(|| sniff_charset(head))
     .and_then(|label| encoding_rs::Encoding::for_label(label.as_bytes()))
+    .or_else(|| sniff_charset(head).and_then(|label| encoding_rs::Encoding::for_label(label.as_bytes())))
     .unwrap_or(encoding_rs::UTF_8)
 }
 
 fn decode_title_bytes(bytes: &[u8], encoding: &'static encoding_rs::Encoding) -> Option<String> {
   let (decoded, _, _) = encoding.decode(bytes);
   let text = html_escape::decode_html_entities(decoded.as_ref());
+  let text = text.replace('\0', "");
   let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
   let title = collapsed.chars().take(120).collect::<String>();
   (!title.is_empty()).then_some(title)
 }
 
-fn title_from_bytes(buffer: &[u8], content_type: &str) -> Option<String> {
-  let start = find_ascii_ci(buffer, b"<title")?;
-  let open_end = start + buffer[start..].iter().position(|value| *value == b'>')? + 1;
-  let close = find_ascii_ci(&buffer[open_end..], b"</title>")? + open_end;
-  let head = &buffer[..buffer.len().min(2048)];
-  decode_title_bytes(&buffer[open_end..close], resolve_encoding(content_type, head))
-}
-
-/// v156：边收边解析。标题几乎总在前 8KB，拿到 `</title>` 立刻返回，
-/// 不再等整页（最多 512KB）下载完；同时把 6 秒超时的概率压到最低。
-fn read_title_stream(mut response: Response, content_type: &str) -> Result<String, String> {
-  let mut buffer: Vec<u8> = Vec::with_capacity(TITLE_CHUNK_BYTES * 2);
-  let mut chunk = [0u8; TITLE_CHUNK_BYTES];
-  let mut title_start: Option<usize> = None;
-  loop {
-    let read = response.read(&mut chunk).map_err(|error| error.to_string())?;
-    if read == 0 {
-      break;
+/// v177：只认真实 title/meta 标签；注释和 script/style 内的 HTML 字符串不算标题。
+/// metadata 必须等页头收完才用，避免过早采用站点名而漏掉后面的真实页面标题。
+fn title_candidates(buffer: &[u8], content_type: &str) -> (Option<String>, Option<String>, bool) {
+  let encoding = resolve_encoding(content_type, &buffer[..buffer.len().min(8192)]);
+  let mut cursor = 0;
+  let mut metadata: Option<(u8, String)> = None;
+  while let Some(relative) = buffer[cursor..].iter().position(|byte| *byte == b'<') {
+    let start = cursor + relative;
+    if buffer[start..].starts_with(b"<!--") {
+      let Some(end) = find_ascii_ci(&buffer[start + 4..], b"-->") else { break; };
+      cursor = start + 4 + end + 3;
+      continue;
     }
-    buffer.extend_from_slice(&chunk[..read]);
-    if title_start.is_none() {
-      title_start = find_ascii_ci(&buffer, b"<title");
+    let Some(end) = title_tag_end(buffer, start) else { break; };
+    cursor = end + 1;
+    let tag = &buffer[start..=end];
+    let name = title_tag_name(tag);
+    let closing = tag.get(1) == Some(&b'/');
+    if (closing && name.eq_ignore_ascii_case(b"head")) || (!closing && name.eq_ignore_ascii_case(b"body")) {
+      return (None, metadata.map(|(_, title)| title), true);
     }
-    if let Some(start) = title_start {
-      if let Some(open_rel) = buffer[start..].iter().position(|value| *value == b'>') {
-        let open_end = start + open_rel + 1;
-        if let Some(close_rel) = find_ascii_ci(&buffer[open_end..], b"</title>") {
-          let head = &buffer[..buffer.len().min(2048)];
-          let encoding = resolve_encoding(content_type, head);
-          if let Some(title) = decode_title_bytes(&buffer[open_end..open_end + close_rel], encoding) {
-            return Ok(title);
+    if closing { continue; }
+    if name.eq_ignore_ascii_case(b"script") || name.eq_ignore_ascii_case(b"style") {
+      let Some((_, close_end)) = find_title_closing_tag(buffer, cursor, name) else { break; };
+      cursor = close_end + 1;
+    } else if name.eq_ignore_ascii_case(b"title") {
+      let Some((close_start, close_end)) = find_title_closing_tag(buffer, cursor, b"title") else { break; };
+      if let Some(title) = decode_title_bytes(&buffer[cursor..close_start], encoding) {
+        return (Some(title), None, false);
+      }
+      cursor = close_end + 1;
+    } else if name.eq_ignore_ascii_case(b"meta") {
+      let (tag_text, _, _) = encoding.decode(&buffer[start..end]);
+      let attrs = parse_tag_attributes(&tag_text);
+      let rank = attrs.iter().filter(|(key, _)| key == "property" || key == "name")
+        .filter_map(|(_, value)| {
+          if value.trim().eq_ignore_ascii_case("og:title") { Some(2) }
+          else if value.trim().eq_ignore_ascii_case("twitter:title") { Some(1) }
+          else { None }
+        }).max();
+      if let Some(rank) = rank {
+        if metadata.as_ref().map_or(true, |(current, _)| rank > *current) {
+          if let Some((_, content)) = attrs.iter().find(|(key, _)| key == "content") {
+            if let Some(title) = decode_title_bytes(content.as_bytes(), encoding_rs::UTF_8) {
+              metadata = Some((rank, title));
+            }
           }
         }
       }
     }
-    if buffer.len() >= MAX_TITLE_HTML_BYTES as usize {
-      break;
+  }
+  (None, metadata.map(|(_, title)| title), false)
+}
+
+fn title_from_bytes(buffer: &[u8], content_type: &str) -> Option<String> {
+  let (title, metadata, _) = title_candidates(buffer, content_type);
+  title.or(metadata)
+}
+
+/// 边收边解析，拿到完整 title 立刻返回，页头结束后采用 meta 兜底。
+fn read_title_stream(response: Response, content_type: &str) -> Result<String, String> {
+  read_title_reader(response, content_type)
+}
+
+fn read_title_reader(reader: impl Read, content_type: &str) -> Result<String, String> {
+  let mut reader = reader.take(MAX_TITLE_HTML_BYTES);
+  let mut buffer: Vec<u8> = Vec::with_capacity(TITLE_CHUNK_BYTES * 2);
+  let mut chunk = [0u8; TITLE_CHUNK_BYTES];
+  loop {
+    let read = reader.read(&mut chunk).map_err(|error| error.to_string())?;
+    if read == 0 { break; }
+    buffer.extend_from_slice(&chunk[..read]);
+    let (title, metadata, head_complete) = title_candidates(&buffer, content_type);
+    if let Some(title) = title { return Ok(title); }
+    if head_complete {
+      return metadata.ok_or_else(|| "未获取到网页标题".to_string());
     }
   }
   title_from_bytes(&buffer, content_type).ok_or_else(|| "未获取到网页标题".to_string())
@@ -567,6 +664,7 @@ fn fetch_title_http(url: &str) -> Result<(String, String), String> {
     .get(url)
     .header(USER_AGENT, "Mozilla/5.0 (Windows NT 10.0; Win64; x64) YueLauncher/0.1")
     .header(ACCEPT, "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5")
+    .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.7")
     .header(RANGE, format!("bytes=0-{}", MAX_TITLE_HTML_BYTES - 1))
     .send()
     .map_err(|error| error.to_string())?
@@ -619,7 +717,9 @@ fn store_cached_titles(entries: Vec<(String, String)>) {
     }
     snapshot_title_cache(&cache)
   };
-  persist_title_snapshot(generation, &snapshot);
+  // v196：写盘挪到后台线程。缓存最多几千条，序列化 + 落盘不该压在
+  // 「拖进来 → 标题出现在对话框里」这条返回路径上。
+  std::thread::spawn(move || persist_title_snapshot(generation, &snapshot));
 }
 
 fn title_failures() -> &'static Mutex<HashMap<String, u64>> {
@@ -664,7 +764,7 @@ fn clear_title_failure(url: &str) {
   failures.remove(url);
 }
 
-fn fetch_website_title_blocking(url: String) -> Result<String, String> {
+fn fetch_original_title_blocking(url: String) -> Result<String, String> {
   let normalized = normalize_url(&url)?;
   if let Some(title) = get_cached_title(&normalized) {
     return Ok(title);
@@ -689,16 +789,44 @@ fn fetch_website_title_blocking(url: String) -> Result<String, String> {
   outcome
 }
 
+fn fetch_website_title_blocking(url: String, supplied_title: Option<String>) -> Result<String, String> {
+  let normalized = normalize_url(&url)?;
+  let supplied = supplied_title.map(|title| crate::website_title_translation::clean_title(&title))
+    .filter(|title| !title.is_empty());
+  let from_page = supplied.is_none();
+  let title = match supplied {
+    Some(title) => title,
+    None => fetch_original_title_blocking(normalized.clone())?,
+  };
+  let localized = match http_client() {
+    Ok(client) => crate::website_title_translation::localize_title(client, &title),
+    Err(_) => title.clone(),
+  };
+  // 旧英文缓存同样会翻译；成功结果落盘，失败仍保留原文，短期失败缓存控制重试。
+  // 浏览器拖来的链接文字不写 URL 缓存，避免“点击这里”污染页面标题。
+  if from_page && localized != title {
+    store_cached_titles(vec![(normalized, localized.clone())]);
+  }
+  Ok(localized)
+}
+
 /// v156：拖拽悬停阶段就预热标题抓取。
 /// 用户从浏览器拖到落点通常还要几百毫秒，等他松手时标题往往已经在缓存里了。
-pub fn prefetch_title(url: &str) {
+/// v196：浏览器拖出来的链接几乎都带链接文字（通常就是英文原题），而松手后
+/// `fetch_website_title` 正是拿这段文字去翻译、根本不读页面。以前悬停只预热了
+/// 「抓页面标题」那条路，翻译仍要等松手才起跑；现在连这段文字一起预热，
+/// 松手时基本只是一次缓存命中。
+pub fn prefetch_title_with_supplied(url: &str, supplied_title: Option<&str>) {
   let Ok(normalized) = normalize_url(url) else { return; };
-  if get_cached_title(&normalized).is_some() || title_recently_failed(&normalized) {
+  let supplied = supplied_title
+    .map(crate::website_title_translation::clean_title)
+    .filter(|title| !title.is_empty());
+  if supplied.is_none() && (get_cached_title(&normalized).is_some() || title_recently_failed(&normalized)) {
     return;
   }
   // 只是预热缓存，不等结果：丢掉 JoinHandle 即可让任务在后台跑完。
   drop(tauri::async_runtime::spawn_blocking(move || {
-    let _ = fetch_website_title_blocking(normalized);
+    let _ = fetch_website_title_blocking(normalized, supplied);
   }));
 }
 
@@ -1189,8 +1317,8 @@ pub async fn fetch_website_favicon(url: String, provider_id: Option<String>, fal
 }
 
 #[tauri::command]
-pub async fn fetch_website_title(url: String) -> Result<String, String> {
-  tauri::async_runtime::spawn_blocking(move || fetch_website_title_blocking(url))
+pub async fn fetch_website_title(url: String, supplied_title: Option<String>) -> Result<String, String> {
+  tauri::async_runtime::spawn_blocking(move || fetch_website_title_blocking(url, supplied_title))
     .await
     .map_err(|error| error.to_string())?
 }
@@ -1243,6 +1371,57 @@ pub async fn test_favicon_sources(domain: String) -> Result<Vec<FaviconTestResul
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn title_extraction_handles_boundaries_comments_scripts_and_entities() {
+    let html = br#"<!-- <title>fake</title> -->
+      <script>const html = '<title>also fake</title>';</script>
+      <titlex>wrong</titlex><TITLE data-note='a>b'>  Real &amp; title &#x4e2d;&#x6587; </TITLE >"#;
+    assert_eq!(title_from_bytes(html, "text/html").as_deref(), Some("Real & title 中文"));
+    assert_eq!(title_from_bytes(b"<titlex>wrong</titlex>", ""), None);
+  }
+
+  #[test]
+  fn title_metadata_fallback_respects_priority_and_empty_titles() {
+    let html = br#"<title>   </title><meta content='Twitter &amp; title' NAME=twitter:title>
+      <META CONTENT="Open &gt; Graph" PROPERTY='OG:TITLE'></head>"#;
+    assert_eq!(title_from_bytes(html, "").as_deref(), Some("Open > Graph"));
+    assert_eq!(title_from_bytes(b"<meta name=twitter:title content='Tweet'>", "").as_deref(), Some("Tweet"));
+    assert_eq!(title_from_bytes(b"<meta property=og:title content='Site'><title>Actual page</title>", "").as_deref(), Some("Actual page"));
+  }
+
+  #[test]
+  fn title_encoding_handles_gbk_and_spaced_charset_declarations() {
+    let (bytes, _, _) = encoding_rs::GBK.encode("<meta charset = 'gbk'><title>中文标题</title>");
+    assert_eq!(title_from_bytes(&bytes, "text/html").as_deref(), Some("中文标题"));
+    assert_eq!(title_from_bytes(&bytes, "text/html; charset = \"gbk\"").as_deref(), Some("中文标题"));
+    assert_eq!(title_from_bytes(&bytes, "text/html; charset=unknown").as_deref(), Some("中文标题"));
+    let (bytes, _, _) = encoding_rs::GBK.encode("<meta charset=gbk><meta property=og:title content='中文标题'>");
+    assert_eq!(title_from_bytes(&bytes, "").as_deref(), Some("中文标题"));
+  }
+
+  #[test]
+  fn title_stream_preserves_titles_split_across_small_chunks() {
+    struct TinyChunks(std::io::Cursor<Vec<u8>>);
+    impl Read for TinyChunks {
+      fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let limit = buffer.len().min(3);
+        self.0.read(&mut buffer[..limit])
+      }
+    }
+    let bytes = "<head><meta property=og:title content='Site'><title>页面 &amp; title</title></head>".as_bytes().to_vec();
+    assert_eq!(read_title_reader(TinyChunks(std::io::Cursor::new(bytes)), "").unwrap(), "页面 & title");
+  }
+
+  #[test]
+  fn title_stream_stops_at_head_and_enforces_byte_limit() {
+    let bytes = b"<head><meta property=og:title content='Site'></head><body><title>Body spoof</title>";
+    assert_eq!(read_title_reader(bytes.as_slice(), "").unwrap(), "Site");
+    let mut bytes = vec![b' '; MAX_TITLE_HTML_BYTES as usize];
+    bytes.extend_from_slice(b"<title>Too late</title>");
+    assert!(read_title_reader(bytes.as_slice(), "").is_err());
+    assert_eq!(decode_title_bytes("中".repeat(121).as_bytes(), encoding_rs::UTF_8).unwrap().chars().count(), 120);
+  }
 
   fn entry(title: &str, saved_at_ms: u64) -> TitleCacheEntry {
     TitleCacheEntry { title: title.to_string(), saved_at_ms }

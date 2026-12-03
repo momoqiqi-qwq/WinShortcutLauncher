@@ -1,6 +1,6 @@
 [package]
 name = "shortcut-launcher"
-version = "0.1.215"
+version = "0.1.273"
 description = "Windows desktop shortcut launcher built with Tauri 2, React and TypeScript"
 authors = ["Ava Wright"]
 edition = "2021"
@@ -32,6 +32,8 @@ reqwest = { version = "0.12", default-features = false, features = ["blocking", 
 # v199: 图片预览「提取文字」要先在本地把图片解码成像素，再交给系统 OCR。
 # WebView 侧的 canvas 读 asset:// 图会被跨源污染，toDataURL 直接抛错，所以解码放在 Rust。
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "tiff", "webp"] }
+# v233: 「剪贴板取回」要把图写进系统剪贴板、再把动作复制出来的文字读回来。
+arboard = { version = "3", default-features = false, features = ["image-data"] }
 # v200: 内置 PP-OCR（det + rec ONNX）识别，用来突破系统 OCR 的精度天花板。
 # 选 tract 而不是 onnxruntime：纯 Rust，不进 dll、不链 C++ 静态库，
 # 产物只涨几 MB；便捷版依旧是一个 exe 拷来就用。

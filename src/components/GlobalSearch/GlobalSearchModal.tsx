@@ -1,9 +1,10 @@
-import { memo, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import {
   AlertTriangle,
   Command as CommandIcon,
   FileText,
   Folder,
+  Layers,
   Palette,
   Search,
   Settings,
@@ -17,6 +18,8 @@ import { chooseIconResolveCommand, getCachedIcon, isDirectImageSource, resolveIc
 import type { CommandUsage, ShortcutItem } from '../../types';
 import type { PaletteEntry, PaletteEntryKind } from '../../lib/commandPalette';
 import { searchPaletteEntries } from '../../lib/commandPalette';
+// v228: 演示模式 —— 搜索结果里的便签正文 / 文本框正文只显示前 3 位。
+import { maskPresentationText } from '../../lib/presentationMode';
 import { useAppStore } from '../../stores/appStore';
 import { shortcutMatchesEvent } from '../../lib/keyboardShortcuts';
 import './GlobalSearchModal.css';
@@ -31,6 +34,23 @@ export interface GlobalSearchModalProps {
   onExecute: (entry: PaletteEntry, alternate?: boolean) => void | Promise<void>;
   onNavigate?: (entry: PaletteEntry) => void | Promise<void>;
   getActionSwitchState?: (entry: PaletteEntry) => boolean;
+  /**
+   * V226: 「全配置」开关 —— 打开后把其它配置的项目类条目并进来一起搜。
+   * 条目由调用方从 IndexedDB 读好，这里只负责合并、显示配置标签和处理开关样式。
+   */
+  allProfiles?: boolean;
+  allProfilesLoading?: boolean;
+  allProfilesError?: string;
+  /** 参与全配置搜索的配置总数（含当前配置），只用于按钮和副标题文案。 */
+  allProfilesCount?: number;
+  extraEntries?: PaletteEntry[];
+  onToggleAllProfiles?: () => void;
+  /**
+   * V234: 「便签正文」开关改成受控 —— 状态由 GlobalSearch 持有并写进 localStorage，
+   * 面板开合与程序重启后都保持上次的状态。
+   */
+  searchNotesOnly?: boolean;
+  onToggleSearchNotesOnly?: () => void;
 }
 
 function getSearchIconTarget(item: ShortcutItem, mode: GlobalSearchSettings['iconResolveMode']): { direct?: string; command?: IconResolveCommand; path?: string } {
@@ -124,7 +144,25 @@ function highlightText(text: string, query: string, enabled: boolean) {
   return <>{text.slice(0, index)}<mark>{text.slice(index, index + normalized.length)}</mark>{text.slice(index + normalized.length)}</>;
 }
 
-export function GlobalSearchModal({ open, closing = false, entries, usage, settings: settingsPatch, onClose, onExecute, onNavigate, getActionSwitchState }: GlobalSearchModalProps) {
+export function GlobalSearchModal({
+  open,
+  closing = false,
+  entries,
+  usage,
+  settings: settingsPatch,
+  onClose,
+  onExecute,
+  onNavigate,
+  getActionSwitchState,
+  allProfiles = false,
+  allProfilesLoading = false,
+  allProfilesError = '',
+  allProfilesCount = 0,
+  extraEntries,
+  onToggleAllProfiles,
+  searchNotesOnly = false,
+  onToggleSearchNotesOnly,
+}: GlobalSearchModalProps) {
   const closeShortcut = useAppStore((state) => state.shortcuts.closeOverlay);
   const settings = useMemo(() => normalizeGlobalSearchSettings(settingsPatch), [settingsPatch]);
   const [query, setQuery] = useState('');
@@ -140,20 +178,41 @@ export function GlobalSearchModal({ open, closing = false, entries, usage, setti
     return () => window.clearTimeout(timer);
   }, [query, settings.debounceMs]);
 
-  const rows = useMemo(
-    () => searchPaletteEntries(entries, debouncedQuery, settings, usage),
-    [entries, debouncedQuery, settings, usage],
-  );
+  // v228: 演示模式 —— 结果列表里的便签正文片段、文本框正文（含项目名里的首行）也要一起遮，
+  // 否则一开搜索就把整段私密内容列出来了。只遮渲染用的 title / detail，搜索与执行不受影响。
+  const presentationMode = useAppStore((state) => state.display.presentationMode === true);
+  const rows = useMemo(() => {
+    // V226: 打开「全配置」时把其它配置的条目并进来；便签正文开关对合并后的整池一起生效。
+    const pool = allProfiles && extraEntries?.length ? entries.concat(extraEntries) : entries;
+    // usageKey 不带配置前缀，用它判断「便签正文条目」对当前配置和跨配置条目一视同仁。
+    const searchableEntries = searchNotesOnly ? pool.filter((entry) => entry.usageKey.startsWith('note:')) : pool;
+    const matched = searchPaletteEntries(searchableEntries, debouncedQuery, settings, usage);
+    if (!presentationMode) return matched;
+    return matched.map((row) => {
+      if (row.kind === 'note') {
+        return { ...row, detail: maskPresentationText(row.detail) };
+      }
+      if (row.kind === 'item' && row.item?.type === 'text') {
+        return {
+          ...row,
+          title: maskPresentationText(row.item.textBox?.text ?? row.title) || row.title,
+          detail: maskPresentationText(row.detail),
+        };
+      }
+      return row;
+    });
+  }, [entries, extraEntries, debouncedQuery, searchNotesOnly, allProfiles, settings, usage, presentationMode]);
 
   useEffect(() => {
     if (!open) return;
+    // V234: 只重置输入框；「全配置」「便签正文」保留上次的状态，不再每次归零。
     setQuery('');
     setDebouncedQuery('');
     setActive(0);
     setExecutingId(null);
     window.setTimeout(() => inputRef.current?.focus(), 30);
   }, [open]);
-  useEffect(() => setActive(0), [debouncedQuery]);
+  useEffect(() => setActive(0), [debouncedQuery, searchNotesOnly]);
   useEffect(() => setActive((value) => rows.length ? Math.min(value, rows.length - 1) : 0), [rows.length]);
   useEffect(() => {
     const row = activeRowRef.current;
@@ -206,6 +265,14 @@ export function GlobalSearchModal({ open, closing = false, entries, usage, setti
     }
   }
 
+  function contextLabel() {
+    const scope = allProfiles ? ' · 全配置' : '';
+    if (query) return `${searchNotesOnly ? '搜索便签正文“' : '搜索“'}${query}”${scope}`;
+    if (searchNotesOnly) return `便签正文搜索${scope}`;
+    if (allProfiles) return allProfilesLoading ? '正在读取全部配置…' : `全配置：${allProfilesCount} 个配置的项目一起搜`;
+    return '最近使用与常用入口';
+  }
+
   return (
     <div className={`global-search-backdrop ${closing ? 'is-closing' : ''}`} aria-hidden={closing || undefined} onMouseDown={(event) => !closing && event.target === event.currentTarget && onClose()}>
       <div className={`global-search-modal ${closing ? 'is-closing' : ''}`} role="dialog" aria-label="全局命令面板" aria-modal="true">
@@ -216,19 +283,43 @@ export function GlobalSearchModal({ open, closing = false, entries, usage, setti
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             onKeyDown={handleKeyDown}
-            placeholder={settings.placeholder || '搜索项目、父目录、子目录、拼音或命令'}
-            aria-label="搜索项目、父目录、子目录、设置或命令，支持拼音"
+            placeholder={searchNotesOnly ? '搜索便签正文、拼音或首字母' : (settings.placeholder || '搜索项目、父目录、子目录、拼音或命令')}
+            aria-label={searchNotesOnly ? '搜索便签正文，支持拼音' : '搜索项目、父目录、子目录、设置或命令，支持拼音'}
             autoComplete="off"
             spellCheck={false}
           />
           {query && <button type="button" className="global-search-clear" onClick={() => setQuery('')} title="清空搜索"><X size={15} /></button>}
           <span className="global-search-count" title="匹配结果数">{rows.length}</span>
+          <button
+            type="button"
+            className={`global-search-scope global-search-scope-all ${allProfiles ? 'active' : ''} ${allProfilesLoading ? 'is-loading' : ''}`}
+            aria-pressed={allProfiles}
+            title={allProfiles
+              ? '只搜索当前配置（点一下关掉全配置）'
+              : '搜索全配置：把所有配置里的父目录、子目录、便签和项目一起搜'}
+            onClick={() => onToggleAllProfiles?.()}
+          >
+            <Layers size={15} />
+            <span>{allProfiles ? (allProfilesLoading ? '载入中' : `全配置 ${allProfilesCount || ''}`.trim()) : '全配置'}</span>
+          </button>
+          <button
+            type="button"
+            className={`global-search-scope ${searchNotesOnly ? 'active' : ''}`}
+            aria-pressed={searchNotesOnly}
+            title={searchNotesOnly ? '返回全局搜索' : '只搜索便签正文'}
+            onClick={() => onToggleSearchNotesOnly?.()}
+          >
+            <StickyNote size={15} />
+            <span>便签正文</span>
+          </button>
           <button type="button" className="global-search-close" onClick={onClose} title="关闭"><X size={16} /></button>
         </div>
 
         <div className="global-search-context-bar">
-          <span>{query ? `搜索“${query}”` : '最近使用与常用入口'}</span>
-          <span>支持模糊匹配{settings.enablePinyin ? ' · 完整拼音 · 拼音首字母' : ''}</span>
+          <span>{contextLabel()}</span>
+          <span>{allProfiles && !allProfilesLoading
+            ? `全配置：${allProfilesCount} 个配置 · 项目类结果`
+            : `支持模糊匹配${settings.enablePinyin ? ' · 完整拼音 · 拼音首字母' : ''}`}</span>
         </div>
 
         <div className="global-search-results" role="listbox" aria-label="搜索结果">
@@ -248,6 +339,15 @@ export function GlobalSearchModal({ open, closing = false, entries, usage, setti
               <div className="global-search-main">
                 <div className="global-search-title-row">
                   <div className="global-search-title">{highlightText(row.title, query, settings.highlightMatches)}</div>
+                  {row.profileName && (
+                    <span
+                      className="global-search-profile-chip"
+                      style={row.profileColor ? ({ '--chip-color': row.profileColor } as CSSProperties) : undefined}
+                      title={`来自配置：${row.profileName}`}
+                    >
+                      {row.profileName}
+                    </span>
+                  )}
                   {settings.showResultType && <span className={`global-search-kind kind-${row.kind}`}>{KIND_LABELS[row.kind]}</span>}
                   {row.dangerous && <span className="global-search-danger-badge"><AlertTriangle size={12} />确认</span>}
                 </div>
@@ -278,10 +378,29 @@ export function GlobalSearchModal({ open, closing = false, entries, usage, setti
           ))}
           {!rows.length && (
             <div className="global-search-empty">
-              <Search size={30} />
-              <strong>没有找到匹配内容</strong>
-              <span>试试中文、完整拼音或首字母，例如“gongzuo / gz”“wenjianjia / wjj”“liulanqi / llq”。</span>
-              <button type="button" className="btn-secondary btn-compact" onClick={() => setQuery('')}>显示常用入口</button>
+              {allProfiles && allProfilesLoading ? (
+                <>
+                  <Layers size={30} />
+                  <strong>正在读取全部配置…</strong>
+                  <span>第一次打开需要从本地读取其它配置，之后会缓存 2 分钟。</span>
+                </>
+              ) : allProfiles && allProfilesError ? (
+                <>
+                  <AlertTriangle size={30} />
+                  <strong>全配置搜索暂时不可用</strong>
+                  <span>{allProfilesError}当前配置的项目仍可正常搜索，关掉「全配置」即可。</span>
+                  <button type="button" className="btn-secondary btn-compact" onClick={() => onToggleAllProfiles?.()}>关掉全配置</button>
+                </>
+              ) : (
+                <>
+                  <Search size={30} />
+                  <strong>没有找到匹配内容</strong>
+                  <span>{searchNotesOnly
+                    ? '试试便签中的中文、完整拼音或首字母。'
+                    : `试试中文、完整拼音或首字母，例如“gongzuo / gz”“wenjianjia / wjj”“liulanqi / llq”。${allProfiles ? '（当前为全配置搜索）' : ''}`}</span>
+                  <button type="button" className="btn-secondary btn-compact" onClick={() => setQuery('')}>显示常用入口</button>
+                </>
+              )}
             </div>
           )}
         </div>

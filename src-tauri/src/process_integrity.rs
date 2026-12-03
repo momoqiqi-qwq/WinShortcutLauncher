@@ -31,6 +31,9 @@ const SECURITY_MANDATORY_HIGH_RID: u32 = 0x3000;
 const SECURITY_MANDATORY_SYSTEM_RID: u32 = 0x4000;
 #[cfg(target_os = "windows")]
 const MEDIUM_RELAUNCH_ARG: &str = "--yue-medium-relaunch";
+/// v186: 用户手动选择「高权限模式」时的标记，启动保护看到它就不再自动降回 Medium。
+#[cfg(target_os = "windows")]
+const HIGH_RELAUNCH_ARG: &str = "--yue-high-integrity";
 
 #[cfg(target_os = "windows")]
 struct OwnedHandle(windows_sys::Win32::Foundation::HANDLE);
@@ -192,6 +195,113 @@ pub fn get_process_integrity_status() -> Result<ProcessIntegrityStatus, String> 
   current_status()
 }
 
+/// v186: 手动把「高于标准 Medium」的实例换成用桌面 Shell 普通令牌启动的新实例。
+/// 新实例接管窗口，当前高权进程稍后自行退出，避免用户只能看着警告无法自救。
+#[cfg(target_os = "windows")]
+#[tauri::command]
+pub fn relaunch_with_standard_permissions() -> Result<String, String> {
+  let status = current_status()?;
+  if status.is_medium {
+    return Ok("当前已经是标准 Medium 权限，不需要重启。".to_string());
+  }
+  if !status.is_above_medium {
+    return Err(format!(
+      "当前为 {} Integrity，低于标准 Medium；降权重启只处理高于 Medium 的情况。",
+      status.level
+    ));
+  }
+  relaunch_with_desktop_shell_token()?;
+  eprintln!("[integrity] manual relaunch handed off to the desktop shell token");
+  std::thread::spawn(|| {
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    std::process::exit(0);
+  });
+  Ok("已用桌面 Shell 的普通令牌启动新实例，当前高权实例即将退出。".to_string())
+}
+
+#[cfg(not(target_os = "windows"))]
+#[tauri::command]
+pub fn relaunch_with_standard_permissions() -> Result<String, String> {
+  Err("按权限重启只在 Windows 上可用。".to_string())
+}
+
+/// v186: 通过 runas 拉起一个高权限实例（会弹 UAC）。ShellExecuteExW 在 runas 下会等 UAC 结果，
+/// 用户取消时返回失败，所以调用方可以据此决定是否退出当前进程。
+#[cfg(target_os = "windows")]
+fn relaunch_with_runas() -> Result<(), String> {
+  use windows_sys::Win32::{
+    Foundation::CloseHandle,
+    UI::{
+      Shell::{ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, SHELLEXECUTEINFOW_0},
+      WindowsAndMessaging::SW_SHOWNORMAL,
+    },
+  };
+
+  let exe = env::current_exe().map_err(|error| format!("current_exe failed: {error}"))?;
+  let mut args: Vec<OsString> = env::args_os().skip(1).collect();
+  args.retain(|arg| arg != OsStr::new(MEDIUM_RELAUNCH_ARG) && arg != OsStr::new(HIGH_RELAUNCH_ARG));
+  args.push(OsString::from(HIGH_RELAUNCH_ARG));
+
+  let mut parameters: Vec<u16> = Vec::new();
+  for (index, arg) in args.iter().enumerate() {
+    if index > 0 {
+      parameters.push(0x0020);
+    }
+    parameters.extend(quote_windows_arg_wide(arg));
+  }
+  parameters.push(0);
+
+  let verb = wide_null(OsStr::new("runas"));
+  let file = wide_null(exe.as_os_str());
+
+  let mut info: SHELLEXECUTEINFOW = unsafe { zeroed() };
+  info.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
+  info.fMask = SEE_MASK_NOCLOSEPROCESS;
+  info.lpVerb = verb.as_ptr();
+  info.lpFile = file.as_ptr();
+  info.lpParameters = parameters.as_ptr();
+  info.nShow = SW_SHOWNORMAL as i32;
+  info.Anonymous = SHELLEXECUTEINFOW_0 { hIcon: null_mut() };
+
+  let ok = unsafe { ShellExecuteExW(&mut info) };
+  if ok == 0 {
+    let code = unsafe { windows_sys::Win32::Foundation::GetLastError() };
+    return Err(if code == 1223 {
+      "UAC 已被取消，权限没有变化。".to_string()
+    } else {
+      format!("ShellExecuteExW(runas) 失败 (Win32 error {code})")
+    });
+  }
+  if !info.hProcess.is_null() {
+    unsafe {
+      let _ = CloseHandle(info.hProcess);
+    }
+  }
+  Ok(())
+}
+
+#[cfg(target_os = "windows")]
+#[tauri::command]
+pub fn relaunch_with_high_permissions() -> Result<String, String> {
+  let status = current_status()?;
+  if status.is_above_medium {
+    return Ok("当前已经是高于 Medium 的权限，不需要再提权。".to_string());
+  }
+  relaunch_with_runas()?;
+  eprintln!("[integrity] user requested high-integrity relaunch via UAC");
+  std::thread::spawn(|| {
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    std::process::exit(0);
+  });
+  Ok("已用 runas 拉起高权限实例；确认 UAC 后当前标准权限实例会退出。".to_string())
+}
+
+#[cfg(not(target_os = "windows"))]
+#[tauri::command]
+pub fn relaunch_with_high_permissions() -> Result<String, String> {
+  Err("按权限重启只在 Windows 上可用。".to_string())
+}
+
 #[cfg(target_os = "windows")]
 fn quote_windows_arg_wide(value: &OsStr) -> Vec<u16> {
   let input: Vec<u16> = value.encode_wide().collect();
@@ -332,6 +442,15 @@ pub fn ensure_medium_integrity_before_run() -> bool {
 
   if !status.is_above_medium {
     eprintln!("[integrity] startup level={} rid=0x{:x}", status.level, status.rid);
+    return false;
+  }
+
+  // v186: 用户自己在设置里选了高权限模式，就别再把他自动降回 Medium。
+  if env::args_os().any(|arg| arg == OsStr::new(HIGH_RELAUNCH_ARG)) {
+    eprintln!(
+      "[integrity] high-integrity mode requested by the user; keeping {} as-is",
+      status.level
+    );
     return false;
   }
 

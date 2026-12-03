@@ -19,6 +19,15 @@
   position: relative;
 }
 
+.items-grid:not(.cluster-sorting) > .item-card[data-backfilled] {
+  position: absolute;
+}
+
+/* 拖框时 flex 按临时 order 预览落点，结束后恢复组内补位。 */
+.items-grid.cluster-sorting > .item-card[data-backfilled] {
+  inset: auto !important;
+}
+
 /* v156: 同色相邻项目成组框 —— 与顶部「同色相邻父目录」成组框（v138）同一套画法。
    框本身完全不吃事件，点击/右键/拖动照旧穿透到下面的卡片。 */
 .item-color-clusters {
@@ -42,6 +51,82 @@
     0 0 0 1px color-mix(in srgb, var(--cluster-accent, var(--accent)) 24%, transparent),
     0 0 14px color-mix(in srgb, var(--cluster-accent, var(--accent)) 22%, transparent),
     inset 0 0 12px color-mix(in srgb, var(--cluster-accent, var(--accent)) 8%, transparent);
+  transition: background-color 160ms ease, box-shadow 160ms ease;
+}
+
+/* v227: 每组一个 wrapper（跨行时会拆成多段，但整组共用同一条位移）。 */
+.item-color-cluster {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.item-color-cluster.dragging {
+  z-index: 30;
+}
+
+.cluster-sorting .item-color-cluster:not(.dragging) {
+  visibility: hidden;
+}
+
+/* v227: 框的四条边是「抓整组」的把手 —— 只占描边外侧那一条，
+   正好贴到卡片边缘，不侵入卡片内容，也不影响卡片自己的点击 / 拖动。 */
+.item-color-cluster-handle {
+  position: absolute;
+  pointer-events: auto;
+  cursor: grab;
+  touch-action: none;
+}
+
+.item-color-cluster.dragging .item-color-cluster-handle {
+  pointer-events: none;
+  cursor: grabbing;
+}
+
+.item-color-cluster-handle.edge-n { top: -5px; left: 16px; right: 16px; height: 10px; }
+.item-color-cluster-handle.edge-s { bottom: -5px; left: 16px; right: 16px; height: 10px; }
+.item-color-cluster-handle.edge-w { left: -5px; top: 16px; bottom: 16px; width: 10px; }
+.item-color-cluster-handle.edge-e { right: -5px; top: 16px; bottom: 16px; width: 10px; }
+
+/* 悬停 / 拖动中的框：亮一档，让人知道这条边能抓 */
+.item-color-cluster-segment:has(.item-color-cluster-handle:hover) {
+  background: color-mix(in srgb, var(--cluster-accent, var(--accent)) 12%, transparent);
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--cluster-accent, var(--accent)) 42%, transparent),
+    0 0 20px color-mix(in srgb, var(--cluster-accent, var(--accent)) 38%, transparent),
+    inset 0 0 16px color-mix(in srgb, var(--cluster-accent, var(--accent)) 12%, transparent);
+}
+
+.item-color-cluster.dragging .item-color-cluster-segment {
+  background: color-mix(in srgb, var(--cluster-accent, var(--accent)) 16%, transparent);
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--cluster-accent, var(--accent)) 52%, transparent),
+    0 12px 26px color-mix(in srgb, var(--cluster-accent, var(--accent)) 36%, transparent),
+    inset 0 0 18px color-mix(in srgb, var(--cluster-accent, var(--accent)) 14%, transparent);
+}
+
+/* 被整组带着走的卡片：抬到其他卡片之上并带同色投影 */
+.item-card.cluster-drag-member {
+  position: relative;
+  z-index: 5;
+  transition: none;
+  box-shadow: 0 8px 20px color-mix(in srgb, var(--item-accent, var(--accent)) 32%, transparent);
+}
+
+/* v227: 整组拖动的落点插入指示条 */
+.item-cluster-insert-indicator {
+  position: absolute;
+  width: 3px;
+  border-radius: 999px;
+  background: var(--cluster-indicator-color, var(--accent));
+  box-shadow: 0 0 10px color-mix(in srgb, var(--cluster-indicator-color, var(--accent)), transparent 30%);
+  display: none;
+  pointer-events: none;
+  z-index: 40;
+}
+
+.item-cluster-insert-indicator.visible {
+  display: block;
 }
 
 .color-frame-shape-square .item-color-cluster-segment {
@@ -49,6 +134,11 @@
 }
 
 .reduce-motion .item-color-clusters {
+  transition: none;
+}
+
+.reduce-motion .item-color-cluster-segment,
+.reduce-motion .item-card.cluster-drag-member {
   transition: none;
 }
 
@@ -374,10 +464,144 @@
   color: var(--accent);
 }
 
+/* v228: 演示模式 —— 便签只读，状态位换成「演示模式 · 正文已隐藏」。 */
+.notes-save-status.presentation {
+  color: var(--accent);
+  letter-spacing: 0.02em;
+}
+
+.notes-presentation-mode .notes-textarea {
+  cursor: default;
+  user-select: text;
+}
+
 .notes-editor-wrap,
 .notes-editor-wrap .notes-title,
 .notes-editor-wrap .notes-textarea,
 .notes-editor-wrap .note-line-number,
 .notes-editor-wrap .note-line-numbers {
   font-family: var(--note-font-family, var(--font-family));
+}
+
+
+/* ============ v236: 便签局部文字颜色 ============
+   做法：textarea 的文字透明，颜色由它下面一层同字体、同行高的 div 画出来。
+   两层放在同一个 .notes-text-stack 里绝对定位叠放，滚动位置由 JS 同步。 */
+.notes-text-stack {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+}
+
+.notes-color-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+  color: var(--text);
+}
+
+.notes-color-inner {
+  padding: var(--note-padding, 16px);
+  font-size: var(--note-font-size, 15px);
+  line-height: var(--note-line-height, 1.7);
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  word-break: break-word;
+  will-change: transform;
+}
+
+.notes-text-stack.wrap-off .notes-color-inner {
+  white-space: pre;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+
+.notes-text-stack .notes-textarea {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  color: transparent;
+  caret-color: var(--text);
+}
+
+.notes-text-stack .notes-textarea::placeholder {
+  color: color-mix(in srgb, var(--muted), transparent 12%);
+}
+
+.notes-text-stack .notes-textarea::selection {
+  background: color-mix(in srgb, var(--accent), transparent 62%);
+  color: transparent;
+}
+
+/* 右键菜单里的「文字颜色」 */
+.note-color-entry-dot {
+  width: 9px;
+  height: 9px;
+  margin-left: auto;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--muted), transparent 40%);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--border), transparent 20%) inset;
+}
+
+.note-color-submenu {
+  min-width: 216px;
+  padding: 6px;
+}
+
+.note-color-hint {
+  padding: 0 8px 6px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.note-color-grid {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 6px;
+  padding: 2px 8px 8px;
+}
+
+.note-color-swatch {
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  min-height: 26px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid color-mix(in srgb, var(--border), transparent 10%);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--panel-2), transparent 20%);
+  cursor: pointer;
+}
+
+.note-color-swatch span {
+  width: 68%;
+  height: 68%;
+  border-radius: 5px;
+  background: var(--swatch-color, var(--text));
+}
+
+.note-color-swatch:hover,
+.note-color-swatch.active {
+  border-color: var(--swatch-color, var(--accent));
+  background: color-mix(in srgb, var(--swatch-color, var(--accent)), transparent 82%);
+}
+
+.note-color-swatch.active span {
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--panel), transparent 0%);
+}
+
+.note-separator-entry.submenu-open,
+.note-color-entry.submenu-open {
+  background: color-mix(in srgb, var(--accent), transparent 84%);
+  color: var(--accent);
 }

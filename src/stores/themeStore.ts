@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { useAppStore } from './appStore';
 import { getTheme } from '../themes';
 import { toOpaqueThemeSurface, pickNativeColorScheme } from '../lib/themeColors';
+import { normalizeWindowOpacity } from './appStore/normalizers';
 
 export function useThemeInstaller() {
   const themeId = useAppStore((state) => state.theme);
@@ -22,6 +23,6 @@ export function useThemeInstaller() {
   }, [themeId]);
 
   useEffect(() => {
-    document.documentElement.style.setProperty('--window-opacity', String(opacity));
+    document.documentElement.style.setProperty('--window-opacity', String(normalizeWindowOpacity(opacity)));
   }, [opacity]);
 }

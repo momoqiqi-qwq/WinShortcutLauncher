@@ -1,6 +1,7 @@
 import { useEffect, useMemo, type MouseEvent } from 'react';
 import { getEffectiveDisplay, useAppStore } from '../../stores/appStore';
 import { isStartMenuDirectory } from '../../lib/startMenu';
+import { getDirectoryContentKind } from '../../lib/directoryLinks';
 import { getMappedPath, isMappedDirectory } from '../../lib/mappedFolder';
 import { getHtmlPath, isHtmlDirectory } from '../../lib/htmlFolder';
 import type { MirrorKind } from '../../lib/folderMirror';
@@ -28,7 +29,7 @@ export function ContentArea({ onContextMenuItem, onContextMenuArea, onContextMen
     [globalDisplay, activeDirectory],
   );
   const isAllDirectory = (activeDirectory?.kind ?? 'normal') === 'all';
-  const isNotesDirectory = activeDirectory?.kind === 'notes';
+  const isNotesDirectory = getDirectoryContentKind(activeDirectory) === 'notes';
   const isStartMenu = isStartMenuDirectory(activeDirectory);
   const isMapped = isMappedDirectory(activeDirectory);
   const mappedPath = isMapped ? getMappedPath(activeDirectory) : '';

@@ -10,7 +10,7 @@ export function normalizeSpecialDirectoryStyle(value: unknown): SpecialDirectory
 
 export const DIRECTORY_CONTEXT_MENU_IDS: DirectoryContextMenuItemId[] = ['copyDirectory', 'pasteDirectory', 'moveToGroup', 'paste', 'refreshStartMenu', 'openStartMenuFolder', 'refreshMappedFolder', 'openMappedFolder', 'changeMappedFolder', 'refreshHtmlFolder', 'openHtmlFolder', 'changeHtmlFolder', 'toggleHtmlPreview', 'resetHtmlCardSizes', 'rename', 'color', 'fullNames', 'merge', 'switchToNotes', 'switchToNormal', 'clear', 'delete', 'linkRefresh', 'linkLocate', 'linkRetarget', 'linkResetName', 'linkDetach'];
 export const GROUP_CONTEXT_MENU_IDS: GroupContextMenuItemId[] = ['copyGroup', 'pasteGroup', 'pasteDirectory', 'create', 'merge', 'color', 'delete', 'linkDirectory', 'linkGroup', 'linkRefresh', 'linkResetName', 'linkDetach'];
-export const AREA_CONTEXT_MENU_IDS: AreaContextMenuItemId[] = ['paste', 'createDirectory', 'addFile', 'addFolder', 'addImage', 'addExe', 'addUrl', 'addSystem', 'iconSize', 'viewMode', 'sortMode', 'directoryColumns', 'sidebarFullNames', 'globalIconSize', 'globalViewMode', 'globalSortMode', 'refreshIcons', 'linkDirectory', 'linkGroup'];
+export const AREA_CONTEXT_MENU_IDS: AreaContextMenuItemId[] = ['paste', 'createDirectory', 'addFile', 'addFolder', 'addImage', 'addText', 'addExe', 'addUrl', 'addSystem', 'iconSize', 'viewMode', 'sortMode', 'directoryColumns', 'sidebarFullNames', 'globalIconSize', 'globalViewMode', 'globalSortMode', 'refreshIcons', 'linkDirectory', 'linkGroup'];
 
 function normalizeHiddenMenuItems<T extends string>(value: unknown, allowed: readonly T[]): T[] {
   if (!Array.isArray(value)) return [];
@@ -48,6 +48,7 @@ export const defaultExperience: ExperienceSettings = {
   showDirectoryItemCount: false,
   doubleClickSidebarToCreate: false,
   showSpecialDirectoryMarkers: true,
+  showLinkedGroupBadge: true,
   specialDirectoryStyle: 'superscript',
   compactContextMenus: false,
   showContextMenuIcons: true,
@@ -90,6 +91,7 @@ export function normalizeExperience(settings?: Partial<ExperienceSettings>): Exp
     showDirectoryItemCount: merged.showDirectoryItemCount === true,
     doubleClickSidebarToCreate: merged.doubleClickSidebarToCreate === true,
     showSpecialDirectoryMarkers: merged.showSpecialDirectoryMarkers !== false,
+    showLinkedGroupBadge: merged.showLinkedGroupBadge !== false,
     specialDirectoryStyle: normalizeSpecialDirectoryStyle(merged.specialDirectoryStyle),
     compactContextMenus: merged.compactContextMenus === true,
     showContextMenuIcons: merged.showContextMenuIcons !== false,

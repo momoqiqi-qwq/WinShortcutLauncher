@@ -44,10 +44,14 @@ import { ImageBrowserSettingsSection, SearchSettingsSection, TransferStationSett
 import { AboutSettingsSection } from './AboutSettingsSection';
 import { SponsorSettingsSection } from './SponsorSettingsSection';
 import { DataSettingsSection } from './DataSettingsSection';
+import { GitHubBackupSettingsSection } from './GitHubBackupSettingsSection';
 import { useSettingsPanelLayout } from './useSettingsPanelLayout';
+import { useSettingsNavCursor } from './useSettingsNavCursor';
+import { useSettingsNavResize } from './useSettingsNavResize';
 import type { SettingsTabId } from '../../types';
 import { SETTINGS_CATALOG, SETTINGS_TAB_EVENT, type SettingsOpenRequest } from '../../lib/settingsCatalog';
 import { BackgroundMediaLayer } from '../BackgroundMedia/BackgroundMedia';
+import settingsBrandLogo from '../../assets/sayile-moonlight-logo.png';
 import './SettingsSearchResults.css';
 
 type SettingsTab = SettingsTabId;
@@ -73,6 +77,9 @@ export function SettingsPanel() {
   const [requestedTargetId, setRequestedTargetId] = useState<string | null>(null);
   const requestedNavigationRef = useRef(false);
   const searchRef = useRef<HTMLInputElement | null>(null);
+  const navRef = useRef<HTMLElement | null>(null);
+  const navListRef = useRef<HTMLDivElement | null>(null);
+  const navCursorRef = useRef<HTMLElement | null>(null);
   const settingsOpen = useAppStore((state) => state.settingsOpen);
   const setSettingsOpen = useAppStore((state) => state.setSettingsOpen);
   const display = useAppStore((state) => state.display);
@@ -125,6 +132,13 @@ export function SettingsPanel() {
     activeTab,
   });
 
+  // v179: 设置分类宽度可左右拖动（双击复位），宽度存 localStorage。
+  const {
+    layoutStyle: navLayoutStyle,
+    dragging: navDragging,
+    startNavResize,
+    resetNavWidth,
+  } = useSettingsNavResize({ navRef, enabled: settingsOpen });
   useEffect(() => {
     if (!settingsOpen) return;
     if (requestedNavigationRef.current) {
@@ -311,6 +325,20 @@ export function SettingsPanel() {
         </label>
       );
     }
+    if (control.kind === 'toggle' && control.setting === 'presentationMode') {
+      const checked = display.presentationMode === true;
+      return (
+        <label className="settings-search-inline-toggle" title="可直接修改，无需进入设置分类">
+          <span>{checked ? '已开启' : '已关闭'}</span>
+          <input
+            type="checkbox"
+            checked={checked}
+            aria-label="演示模式"
+            onChange={(event) => updateDisplay({ presentationMode: event.target.checked })}
+          />
+        </label>
+      );
+    }
     if (control.kind === 'range' && control.setting === 'charsPerLine') {
       return (
         <label className="settings-search-inline-range" title="可直接修改，无需进入设置分类">
@@ -324,6 +352,40 @@ export function SettingsPanel() {
             onChange={(event) => updateDisplay({ charsPerLine: Number(event.target.value) })}
           />
           <strong>{display.charsPerLine} 字</strong>
+        </label>
+      );
+    }
+    if (control.kind === 'range' && control.setting === 'fontScale') {
+      const percent = Math.round((display.fontScale ?? 1) * 100);
+      return (
+        <label className="settings-search-inline-range" title="可直接修改，无需进入设置分类">
+          <input
+            type="range"
+            min={control.min}
+            max={control.max}
+            step={control.step ?? 5}
+            value={percent}
+            aria-label="整体字号百分比"
+            onChange={(event) => updateDisplay({ fontScale: Number(event.target.value) / 100 })}
+          />
+          <strong>{percent}%</strong>
+        </label>
+      );
+    }
+    if (control.kind === 'range' && control.setting === 'settingsFontSize') {
+      const size = display.settingsFontSize ?? 12;
+      return (
+        <label className="settings-search-inline-range" title="可直接修改，无需进入设置分类">
+          <input
+            type="range"
+            min={control.min}
+            max={control.max}
+            step={control.step ?? 1}
+            value={size}
+            aria-label="设置界面字号"
+            onChange={(event) => updateDisplay({ settingsFontSize: Number(event.target.value) })}
+          />
+          <strong>{size} px</strong>
         </label>
       );
     }
@@ -352,6 +414,18 @@ export function SettingsPanel() {
   }, [setSettingsOpen, settingsFilter, settingsOpen, shortcuts]);
 
   const presence = usePresenceTransition(settingsOpen, experience.reduceMotion ? 0 : 220);
+
+  // v179: 分类选中态由一块滑动高亮（光标）表现，参考时间管理器的 selectionGlow。
+  useSettingsNavCursor({
+    navRef: navListRef,
+    cursorRef: navCursorRef,
+    selector: 'button.active',
+    activeKey: `${activeTab}:${normalizedFilter}`,
+    active: settingsOpen && presence.rendered,
+    reduceMotion: experience.reduceMotion,
+    persistKey: 'settings-nav',
+  });
+
   if (!presence.rendered) return null;
 
   const scrollSafetyActive = adaptivePanel && (expectedOuterScrollbars || outerOverflowing);
@@ -382,19 +456,11 @@ export function SettingsPanel() {
           reduceMotion={experience.reduceMotion}
         />
         <div className={`settings-header compact-settings-header ${adaptivePanel ? '' : 'settings-drag-header'}`} onMouseDown={startPanelDrag}>
-          <div className="settings-title-block">
-            <div className="settings-title-line">
-              <h2>设置</h2>
-              <span className="settings-layout-status">{adaptivePanel ? '自动适配' : rememberPanel ? '自定义 · 记忆' : '自定义 · 不记忆'}</span>
-              {experience.showSettingsDescriptions === false && <span className="settings-layout-status">简洁模式</span>}
-              {scrollSafetyActive && <span className="settings-layout-status warning">滚动保护</span>}
-             </div>
-            <p>{adaptivePanel ? '设置窗口自动适配主界面可用空间；分类和内容超出时会独立滚动。' : rememberPanel ? '可拖动标题栏并拖拽右下角调整大小；关闭后会记住当前位置和尺寸。' : '可拖动标题栏并拖拽右下角调整大小；重新打开时恢复默认位置和尺寸。'}</p>
-          </div>
-          <button className="icon-button" onClick={() => setSettingsOpen(false)} title="关闭设置"><X size={17} /></button>
+          <img className="settings-brand-logo" src={settingsBrandLogo} alt="赛丽月光启动器" width={156} height={74} draggable={false} />
+          <button className="icon-button" onClick={() => setSettingsOpen(false)} title="关闭设置" aria-label="关闭设置"><X size={17} /></button>
         </div>
-        <div className="settings-layout">
-          <nav className={`settings-nav ${experience.compactSettingsNav ? 'compact' : ''}`} aria-label="设置分类">
+        <div className="settings-layout" style={navLayoutStyle}>
+          <nav ref={navRef} className={`settings-nav ${experience.compactSettingsNav ? 'compact' : ''}`} aria-label="设置分类">
             <div className="settings-nav-search-wrap">
               <input
                 ref={searchRef}
@@ -407,12 +473,24 @@ export function SettingsPanel() {
               />
               {settingsFilter && <button type="button" className="settings-nav-search-clear" title="清空搜索" onClick={() => setSettingsFilter('')}><X size={13} /></button>}
             </div>
-            {filteredTabs.map((tab) => {
-              const Icon = tab.icon;
-              return <button type="button" key={tab.id} className={activeTab === tab.id ? 'active' : ''} aria-current={activeTab === tab.id ? 'page' : undefined} title={tab.label} onClick={() => { setRequestedSection(null); setRequestedFocusText(null); setRequestedTargetId(null); setSettingsFilter(''); setActiveTab(tab.id); }}><Icon size={16} /><span>{tab.label}</span></button>;
-            })}
-            {filteredTabs.length === 0 && <div className="settings-nav-empty" role="status" aria-live="polite">没有匹配的设置分类</div>}
+            <div ref={navListRef} className="settings-nav-list">
+              <span ref={navCursorRef} className="settings-nav-cursor" aria-hidden="true" />
+              {filteredTabs.map((tab) => {
+                const Icon = tab.icon;
+                return <button type="button" key={tab.id} className={activeTab === tab.id ? 'active' : ''} aria-current={activeTab === tab.id ? 'page' : undefined} title={tab.label} onClick={() => { setRequestedSection(null); setRequestedFocusText(null); setRequestedTargetId(null); setSettingsFilter(''); setActiveTab(tab.id); }}><Icon size={16} /><span>{tab.label}</span></button>;
+              })}
+              {filteredTabs.length === 0 && <div className="settings-nav-empty" role="status" aria-live="polite">没有匹配的设置分类</div>}
+            </div>
           </nav>
+          <button
+            type="button"
+            className={`settings-nav-resizer ${navDragging ? 'is-dragging' : ''}`}
+            onPointerDown={startNavResize}
+            onDoubleClick={resetNavWidth}
+            title="拖动调整分类宽度，双击恢复默认"
+            aria-label="拖动调整设置分类宽度，双击恢复默认宽度"
+            tabIndex={-1}
+          />
           <div ref={contentRef} className="settings-content" onScroll={handleContentScroll}>
             {normalizedFilter ? (
               <section className="settings-detailed-search-page" aria-label="具体设置搜索结果">
@@ -463,7 +541,7 @@ export function SettingsPanel() {
             {activeTab === 'image' && <ImageBrowserSettingsSection imageBrowser={imageBrowser} onChangeImageBrowser={updateImageBrowser} />}
             {activeTab === 'about' && <AboutSettingsSection />}
             {activeTab === 'sponsor' && <SponsorSettingsSection />}
-            {activeTab === 'data' && <DataSettingsSection onReset={() => setActiveTab('general')} />}
+            {activeTab === 'data' && <><DataSettingsSection onReset={() => setActiveTab('general')} /><GitHubBackupSettingsSection /></>}
               </div>
             )}
           </div>

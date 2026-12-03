@@ -336,6 +336,28 @@ pub async fn copy_html_into_folder(path: String, sources: Vec<String>) -> Result
   .await
 }
 
+/// v243: 删除单张页面卡片对应的文件（送回收站，可从回收站恢复）。
+///
+/// 三道闸一起过才动手：根目录必须有效、目标必须真的存在、必须落在根目录**里面**，
+/// 而且只收 .html / .htm —— 右键菜单只该删页面，不该变成「删任意文件」的入口。
+#[tauri::command]
+pub async fn trash_html_page(path: String, page_path: String) -> Result<(), String> {
+  crate::blocking::offload(move || {
+    let root = crate::folder_mirror::resolve_root(&path)?;
+    let page = PathBuf::from(page_path.trim().trim_matches('"'));
+    if !page.is_file() {
+      return Err(format!("页面不存在或已经被删掉了：{}", page.display()));
+    }
+    if !is_html(&page) {
+      return Err("只支持删除 .html / .htm 页面".to_string());
+    }
+    crate::folder_mirror::ensure_inside(&root, &page)?;
+    crate::folder_mirror::remove_entries(&root, vec![page.to_string_lossy().to_string()])?;
+    Ok(())
+  })
+  .await
+}
+
 /// v175: 取 HTML 目录的指纹，供前端判断「文件夹里有没有新页面」。
 #[tauri::command]
 pub async fn html_folder_signature(path: String, recursive: Option<bool>) -> Result<String, String> {

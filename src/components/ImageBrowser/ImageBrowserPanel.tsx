@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent as ReactDragEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import { open } from '@tauri-apps/plugin-dialog';
+import { pictureDialogDefaultPath } from '../../lib/imageDialog';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
@@ -436,6 +437,8 @@ export function ImageBrowserPanel({ openPanel, items, settings: settingsPatch, o
     const selected = await open({
       multiple: true,
       directory: false,
+      // v249：默认目录在设置里可改；空串或目录不在就不传，交给系统决定。
+      defaultPath: await pictureDialogDefaultPath(settings.addImageDir),
       filters: [{ name: '图片', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'svg', 'ico', 'tif', 'tiff', 'avif'] }]
     });
     const list = Array.isArray(selected) ? selected : selected ? [selected] : [];

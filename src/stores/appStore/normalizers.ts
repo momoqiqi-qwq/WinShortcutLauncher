@@ -19,9 +19,10 @@ import type {
 } from '../../types';
 import { makeId } from '../../lib/id';
 import { byOrder, reindex } from '../../lib/sort';
-import { clampCardSize } from '../../lib/htmlFolder';
-import { clampImageCardSize, clampImageCardZoom } from '../../lib/imageCard';
-import { normalizeTextBoxCard, defaultTextBoxCard, textBoxDisplayName } from '../../lib/textBox';
+import { clampCardSize, normalizeHtmlOrder } from '../../lib/htmlFolder';
+import { clampImageCardSize, clampImageCardZoom, clampImageCropRect } from '../../lib/imageCard';
+import { normalizeQuickerOcr } from '../../lib/quickerOcr';
+import { normalizeTextBoxCard, defaultTextBoxCard, textBoxDisplayName, LEGACY_TEXT_BOX_PLACEHOLDER } from '../../lib/textBox';
 import {
   DEFAULT_IMAGE_BROWSER_SETTINGS,
   type ImageBrowserGroup,
@@ -38,6 +39,7 @@ import {
 import { normalizeUiScale } from '../../lib/uiScale';
 import { normalizeBrowserRouteOverride } from '../../lib/browserRouter';
 import { normalizeItemClickAction } from '../../lib/itemClickActions';
+import { normalizeMultiAccountColor } from '../../lib/multiAccountColor';
 
 function normalizeWindowControlOrder(order?: unknown): WindowControlId[] {
   const allowed = new Set<WindowControlId>(DEFAULT_WINDOW_CONTROL_ORDER);
@@ -127,6 +129,8 @@ export function normalizeMultiAccountSettings(value?: unknown): MultiAccountSett
       autoFetchIcon: template.autoFetchIcon !== false,
       pinGenerated: template.pinGenerated === true,
       activateTargetAfterCreate: template.activateTargetAfterCreate !== false,
+      itemColor: normalizeMultiAccountColor(template.itemColor),
+      colorPerUrl: template.colorPerUrl === true,
     };
   }) : [];
   return {
@@ -146,6 +150,8 @@ export function normalizeMultiAccountSettings(value?: unknown): MultiAccountSett
     autoFetchIcon: raw.autoFetchIcon !== false,
     pinGenerated: raw.pinGenerated === true,
     activateTargetAfterCreate: raw.activateTargetAfterCreate !== false,
+    itemColor: normalizeMultiAccountColor(raw.itemColor),
+    colorPerUrl: raw.colorPerUrl === true,
     templates,
   };
 }
@@ -157,6 +163,7 @@ export function normalizeBehavior(value?: unknown): BehaviorSettings {
   return {
     ...merged,
     launchMode: merged.launchMode === 'single' ? 'single' : 'double',
+    imageOcrEngine: 'high',
     urlOpenMode: merged.urlOpenMode === 'foreground-browser' || merged.urlOpenMode === 'specified' ? merged.urlOpenMode : 'default',
     edgeIgnoreTaskbar: merged.edgeIgnoreTaskbar === true,
     edgeHideDelaySeconds: Math.max(0, Math.min(10, finiteOr(merged.edgeHideDelaySeconds, 0))),
@@ -187,6 +194,7 @@ export function normalizeBehavior(value?: unknown): BehaviorSettings {
     itemDragGlowColor: /^#[0-9a-f]{6}$/i.test(String(merged.itemDragGlowColor)) ? String(merged.itemDragGlowColor) : defaultBehavior.itemDragGlowColor,
     itemDragGlowBrightness: Math.max(0, Math.min(1, finiteOr(merged.itemDragGlowBrightness, defaultBehavior.itemDragGlowBrightness))),
     promptRenameDroppedWebsite: merged.promptRenameDroppedWebsite !== false,
+    revealPanelOnExternalDrag: merged.revealPanelOnExternalDrag !== false,
   };
 }
 
@@ -210,6 +218,7 @@ export function normalizeNoteSettings(value?: unknown): NoteSettings {
     separatorLength: Math.max(4, Math.min(80, Math.round(Number(merged.separatorLength) || defaultNotes.separatorLength))),
     dashSeparatorChar: cleanChar(merged.dashSeparatorChar, defaultNotes.dashSeparatorChar),
     starSeparatorChar: cleanChar(merged.starSeparatorChar, defaultNotes.starSeparatorChar),
+    phoneFlags: merged.phoneFlags !== false,
   };
 }
 
@@ -286,6 +295,11 @@ export function normalizeImageBrowserSettings(value?: unknown): ImageBrowserSett
     showCopyAllButton: merged.showCopyAllButton !== false,
     showClearButton: merged.showClearButton !== false,
     showActiveActions: merged.showActiveActions !== false,
+    // v249：添加图片的默认目录。'' 就是「不指定」，让系统对话框自己决定；非字符串按默认目录处理。
+    addImageDir: typeof merged.addImageDir === 'string' ? merged.addImageDir.trim() : DEFAULT_IMAGE_BROWSER_SETTINGS.addImageDir,
+    // v232：取字引擎。老配置里没有这两个字段，默认还是本地 PP-OCR。
+    ocrEngine: merged.ocrEngine === 'quicker' ? 'quicker' : 'local',
+    quickerOcr: normalizeQuickerOcr(merged.quickerOcr),
   };
 }
 
@@ -306,6 +320,22 @@ function cleanText(value: unknown, fallback = '', maxLength = 4096): string {
 function finiteNumber(value: unknown, fallback: number): number {
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : fallback;
+}
+
+/**
+ * Window opacity is applied to the whole transparent Tauri shell. Keep one
+ * shared lower bound so the setting remains usable and invalid imported data
+ * cannot turn the shell invisible or make CSS ignore the value.
+ */
+export function normalizeWindowOpacity(value: unknown, fallback = 0.96) {
+  const safeFallback = Number.isFinite(fallback) ? Math.max(0.68, Math.min(1, fallback)) : 0.96;
+  const raw = typeof value === 'string' ? value.trim() : value;
+  if (raw === '' || raw === null || typeof raw === 'boolean' || (typeof raw !== 'number' && typeof raw !== 'string')) {
+    return safeFallback;
+  }
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed)) return safeFallback;
+  return Math.round(Math.max(0.68, Math.min(1, parsed)) * 100) / 100;
 }
 
 function normalizedId(value: unknown, prefix: string, usedIds?: Set<string>): string {
@@ -359,13 +389,17 @@ export function normalizeShortcutItem(value: unknown, fallbackOrder = 0, usedIds
   // v198: 图片缩放 —— 只在真的是图片卡片、且确实放大过（> 1）时才落盘，1 就是不写。
   const rawImageZoom = finiteNumber(raw.imageZoom, 1);
   const imageZoom = imageSize && rawImageZoom > 1 ? clampImageCardZoom(rawImageZoom) : undefined;
+  // v229: 缩略图框选 —— 只有真的图片卡片才认；坏值丢掉，回到整张图。
+  const imageCrop = imageSize ? clampImageCropRect(raw.imageCrop) ?? undefined : undefined;
   // v193: 文本框 —— type 为 text，或者带了 textBox 字段，都按文本框处理。
   const rawTextBox = asRecord(raw.textBox);
   const isTextItem = raw.type === 'text' || typeof rawTextBox.text === 'string';
   const textBox = isTextItem
     ? normalizeTextBoxCard(Object.keys(rawTextBox).length ? rawTextBox : defaultTextBoxCard())
     : undefined;
-  const name = rawName || (textBox ? textBoxDisplayName(textBox.text) : '未命名项目');
+  // v245：旧占位字被清掉之后，名字也别继续停在那句上。
+  const effectiveName = textBox && !textBox.text && rawName.trim() === LEGACY_TEXT_BOX_PLACEHOLDER ? '' : rawName;
+  const name = effectiveName || (textBox ? textBoxDisplayName(textBox.text) : '未命名项目');
   const multiAccountBatch = batchId ? {
     batchId,
     batchName: cleanText(rawBatch.batchName, '多账号批次', 240),
@@ -393,6 +427,7 @@ export function normalizeShortcutItem(value: unknown, fallbackOrder = 0, usedIds
     ...(imageSize ? { imageSize } : {}),
     ...(imageFit ? { imageFit } : {}),
     ...(imageZoom ? { imageZoom } : {}),
+    ...(imageCrop ? { imageCrop } : {}),
     ...(textBox ? { textBox } : {}),
   };
 }
@@ -587,18 +622,23 @@ export function normalizeDirectory(
             ? 'notes'
             : 'normal';
   // 映射目录必须记住被镜像的文件夹，否则重启后不知道要扫哪里。
-  const mappedPath = kind === 'mapped'
+  const linkKind = kind === 'link' && ['normal', 'all', 'notes', 'startMenu', 'mapped', 'html'].includes(String(raw.linkKind))
+    ? raw.linkKind as Exclude<DirectoryKind, 'link'>
+    : undefined;
+  const contentKind = linkKind ?? kind;
+  const mappedPath = contentKind === 'mapped'
     ? cleanText(raw.mappedPath ?? raw.mirrorPath ?? raw.folderPath, '', 4096).trim()
     : '';
   // v173: HTML 目录同理，必须记住被扫描的文件夹；卡片尺寸/显示设置也只在 html 下有意义。
-  const htmlPath = kind === 'html'
+  const htmlPath = contentKind === 'html'
     ? cleanText(raw.htmlPath ?? raw.htmlRoot ?? raw.htmlFolder, '', 4096).trim()
     : '';
-  const htmlCards = kind === 'html' ? normalizeHtmlCards(raw.htmlCards) : undefined;
-  const htmlNames = kind === 'html' ? normalizeHtmlNames(raw.htmlNames) : undefined;
-  const htmlColors = kind === 'html' ? normalizeHtmlColors(raw.htmlColors) : undefined;
-  const htmlHidden = kind === 'html' ? normalizeHtmlHidden(raw.htmlHidden) : undefined;
-  const htmlView = kind === 'html' ? normalizeHtmlView(raw.htmlView) : undefined;
+  const htmlOrder = contentKind === 'html' ? normalizeHtmlOrder(raw.htmlOrder) : undefined;
+  const htmlCards = contentKind === 'html' ? normalizeHtmlCards(raw.htmlCards) : undefined;
+  const htmlNames = contentKind === 'html' ? normalizeHtmlNames(raw.htmlNames) : undefined;
+  const htmlColors = contentKind === 'html' ? normalizeHtmlColors(raw.htmlColors) : undefined;
+  const htmlHidden = contentKind === 'html' ? normalizeHtmlHidden(raw.htmlHidden) : undefined;
+  const htmlView = contentKind === 'html' ? normalizeHtmlView(raw.htmlView) : undefined;
   const link = kind === 'link' ? normalizeDirectoryLinkRef(raw.link) : undefined;
   // v182: 链接子目录的显示名覆盖 —— 只有真链接才留，源子目录的名字不受影响。
   const linkNameOverride = kind === 'link' ? cleanText(raw.linkNameOverride, '', 240).trim() : '';
@@ -609,9 +649,11 @@ export function normalizeDirectory(
     name: cleanText(raw.name ?? raw.title ?? raw.label, '常用', 240),
     order: finiteNumber(raw.order, fallbackOrder),
     kind,
+    ...(linkKind ? { linkKind } : {}),
     ...(mappedPath ? { mappedPath } : {}),
     ...(htmlPath ? { htmlPath } : {}),
     ...(htmlCards ? { htmlCards } : {}),
+    ...(htmlOrder ? { htmlOrder } : {}),
     ...(htmlNames ? { htmlNames } : {}),
     ...(htmlColors ? { htmlColors } : {}),
     ...(htmlHidden ? { htmlHidden } : {}),
@@ -640,9 +682,12 @@ export function normalizeDirectoryLinkRef(value: unknown, requireDirectory = tru
   if (requireDirectory && !directoryId) return undefined;
   const profileId = cleanText(raw.profileId, '', 240).trim();
   const profileName = cleanText(raw.profileName, '', 120).trim();
+  // v256: 源路径快照（跨配置链接显示用），没有就不写字段，别给老数据加噪声。
+  const sourceLabel = cleanText(raw.sourceLabel, '', 240).trim();
   return {
     profileId,
     ...(profileName ? { profileName } : {}),
+    ...(sourceLabel ? { sourceLabel } : {}),
     groupId,
     ...(directoryId ? { directoryId } : {}),
   };
@@ -768,6 +813,7 @@ export function normalizeDisplay(value?: unknown): DisplaySettings {
     fontScale: normalizeFontScale(display?.fontScale),
     settingsFontSize: Math.round(clampDisplayNumber(display?.settingsFontSize, 9, 20, defaultDisplay.settingsFontSize)),
     showFullItemName: display?.showFullItemName === true,
+    presentationMode: display?.presentationMode === true,
     uiScale: normalizeUiScale(legacyScale ?? mainUiScale),
     mainUiScale: normalizeUiScale(mainUiScale),
     settingsUiScale: normalizeUiScale(settingsUiScale),

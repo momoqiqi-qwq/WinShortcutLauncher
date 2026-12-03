@@ -29,6 +29,19 @@ describe('command palette search', () => {
     expect(searchPaletteEntries(entries, 'sz', DEFAULT_GLOBAL_SEARCH_SETTINGS, {}).some((entry) => entry.kind === 'setting')).toBe(true);
   });
 
+  it('indexes the complete note body instead of only the visible preview', () => {
+    const longNote = `${'前面的内容。'.repeat(50)}最后的便签关键词`;
+    const entries = buildPaletteEntries([{
+      id: 'group-long-note',
+      name: '工作',
+      order: 0,
+      directories: [{ id: 'dir-long-note', name: '长便签', order: 0, kind: 'notes', items: [], note: longNote }],
+    }], DEFAULT_GLOBAL_SEARCH_SETTINGS);
+    const result = searchPaletteEntries(entries.filter((entry) => entry.id.startsWith('note:')), '便签关键词', DEFAULT_GLOBAL_SEARCH_SETTINGS, {});
+    expect(result[0]?.id).toBe('note:dir-long-note');
+    expect(result[0]?.searchText).toBe(longNote);
+  });
+
   it('searches parent directories, child directories and projects by full pinyin or initials', () => {
     const navigationGroups: Group[] = [{
       id: 'group-work',

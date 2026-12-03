@@ -1,20 +1,40 @@
 import { invoke } from '@tauri-apps/api/core';
 import { save } from '@tauri-apps/plugin-dialog';
-import { Component, useMemo, type ErrorInfo, type ReactNode } from 'react';
+import { Component, useEffect, useMemo, useRef, useState, type ErrorInfo, type ReactNode } from 'react';
 import { useAppStore } from '../../stores/appStore';
+import { flushAppStorePersistence } from '../../stores/appStore/persistence';
 import type { SettingsTabId, ShortcutItem } from '../../types';
 import { GlobalSearchModal } from './GlobalSearchModal';
 import { uiAlert, uiConfirm } from '../../lib/uiDialog';
 import { launchShortcutItem } from '../../lib/launchShortcut';
 import { buildPaletteEntries, type PaletteEntry } from '../../lib/commandPalette';
+import { buildProfilePaletteEntries, type ProfilePaletteSource } from '../../lib/profilePalette';
+import {
+  getActiveConfigProfileId,
+  getConfigProfileConfig,
+  listConfigProfiles,
+  saveConfigProfileConfig,
+  setActiveConfigProfileId,
+} from '../../lib/configProfiles';
 import { requestSettingsItem, requestSettingsTab } from '../../lib/settingsCatalog';
 import { showLauncherNotice } from '../../lib/notify';
 import { usePresenceTransition } from '../../hooks/usePresenceTransition';
+// V234: 「全配置」「便签正文」两个开关记住上次状态（localStorage）。
+import { readGlobalSearchScopeFilters, writeGlobalSearchScopeFilters } from '../../lib/globalSearchScope';
 
 interface GlobalSearchProps {
   open: boolean;
   onClose: () => void;
   closing?: boolean;
+}
+
+/** V226: 全配置搜索读取 IndexedDB 的缓存时长 —— 面板反复开合时不该每次都读一遍全部配置。 */
+const PROFILE_SOURCE_CACHE_MS = 2 * 60 * 1000;
+
+type ProfileSourceCache = { at: number; activeId: string; sources: ProfilePaletteSource[]; total: number };
+
+function errorMessage(error: unknown) {
+  return error instanceof Error ? error.message : String(error);
 }
 
 function GlobalSearchContent({ open, onClose, closing }: GlobalSearchProps) {
@@ -34,11 +54,142 @@ function GlobalSearchContent({ open, onClose, closing }: GlobalSearchProps) {
   const clearLaunchStats = useAppStore((state) => state.clearLaunchStats);
   const resetSettingsOnly = useAppStore((state) => state.resetSettingsOnly);
   const exportConfig = useAppStore((state) => state.exportConfig);
+  const importConfig = useAppStore((state) => state.importConfig);
+
+  // V234: 「全配置」「便签正文」不再是每次打开都关的一次性筛选 —— 初值取上次的状态，
+  // 关掉面板、重启程序都保持；用户主动关掉才落回关闭。
+  const initialScope = useRef<ReturnType<typeof readGlobalSearchScopeFilters> | null>(null);
+  if (!initialScope.current) initialScope.current = readGlobalSearchScopeFilters();
+  const [allProfiles, setAllProfiles] = useState(initialScope.current.allProfiles);
+  const [searchNotesOnly, setSearchNotesOnly] = useState(initialScope.current.notesOnly);
+  const profileLoadingRef = useRef(false);
+  const profileLoadedRef = useRef(false);
+  const [profileSources, setProfileSources] = useState<ProfilePaletteSource[]>([]);
+  const [profileActiveId, setProfileActiveId] = useState('');
+  const [profileTotal, setProfileTotal] = useState(0);
+  const [profileLoading, setProfileLoading] = useState(false);
+  const [profileError, setProfileError] = useState('');
+  const profileCacheRef = useRef<ProfileSourceCache | null>(null);
 
   const entries = useMemo(
     () => buildPaletteEntries(groups, settings),
     [groups, settings.includeDirectories, settings.includeNotes, settings.includeSystemTools, settings.includeSettings, settings.includeCommands],
   );
+
+  // V226: 其它配置的条目只在开关打开时才算；settings 变了（含语言/拼音开关）要跟着重建。
+  const extraEntries = useMemo(() => {
+    if (!allProfiles || !profileSources.length) return undefined;
+    return buildProfilePaletteEntries(profileSources, settings, {
+      excludeProfileIds: profileActiveId ? [profileActiveId] : [],
+    });
+  }, [allProfiles, profileSources, settings, profileActiveId]);
+
+  /**
+   * V226: 从 IndexedDB 把所有配置的数据读出来（当前配置除外 —— 它已经在 Zustand 里）。
+   * 缓存 2 分钟：面板开合十几次也只读一次；当前配置换了就作废重读。
+   */
+  async function readProfileSources(): Promise<{ sources: ProfilePaletteSource[]; activeId: string; total: number }> {
+    const activeId = getActiveConfigProfileId() || '';
+    const cached = profileCacheRef.current;
+    if (cached && cached.activeId === activeId && Date.now() - cached.at < PROFILE_SOURCE_CACHE_MS) {
+      return { sources: cached.sources, activeId, total: cached.total };
+    }
+    const metas = await listConfigProfiles();
+    const others = metas.filter((meta) => meta.id !== activeId);
+    const loaded = await Promise.all(others.map(async (meta): Promise<ProfilePaletteSource> => ({
+      id: meta.id,
+      name: meta.name,
+      color: meta.color,
+      config: await getConfigProfileConfig(meta.id).catch(() => null),
+    })));
+    // 读不到的配置（数据损坏 / 刚被删）直接跳过，不能让一条坏数据把整个开关拖垮。
+    const sources = loaded.filter((source) => source.config);
+    profileCacheRef.current = { at: Date.now(), activeId, sources, total: metas.length };
+    return { sources, activeId, total: metas.length };
+  }
+
+  /** V234: 开关状态永远「界面 + 存储」一起改，避免重启后跟看到的对不上。 */
+  function persistAllProfiles(next: boolean) {
+    setAllProfiles(next);
+    writeGlobalSearchScopeFilters({ allProfiles: next });
+  }
+
+  /**
+   * V226 / V234: 读其它配置的条目池。手动点开关时 announce=true（只有一个配置会提示一句），
+   * 恢复上次状态时静默 —— 不能每开一次面板就弹同一条提示。
+   */
+  async function loadProfileSources(options: { announce?: boolean } = {}) {
+    if (profileLoadingRef.current) return;
+    profileLoadingRef.current = true;
+    profileLoadedRef.current = true;
+    setProfileLoading(true);
+    setProfileError('');
+    try {
+      const { sources, activeId, total } = await readProfileSources();
+      setProfileSources(sources);
+      setProfileActiveId(activeId);
+      setProfileTotal(total);
+      // 只有一个配置时全配置等于什么都没加，别让用户对着一个「多出来却没变化」的开关发呆。
+      if (total <= 1) {
+        persistAllProfiles(false);
+        if (options.announce) showLauncherNotice('当前只有一个配置，还没有可以一起搜的其它配置');
+      }
+    } catch (error) {
+      setProfileSources([]);
+      setProfileError(`读取其它配置失败：${errorMessage(error)}`);
+      // 读失败要允许下次重试，否则会一直停在「开着但没数据」。
+      profileLoadedRef.current = false;
+    } finally {
+      profileLoadingRef.current = false;
+      setProfileLoading(false);
+    }
+  }
+
+  async function toggleAllProfiles() {
+    if (allProfiles) {
+      persistAllProfiles(false);
+      return;
+    }
+    persistAllProfiles(true);
+    await loadProfileSources({ announce: true });
+  }
+
+  function toggleSearchNotesOnly() {
+    const next = !searchNotesOnly;
+    setSearchNotesOnly(next);
+    writeGlobalSearchScopeFilters({ notesOnly: next });
+  }
+
+  // V234: 上次留着「全配置」开着 —— 面板一打开就静默把其它配置读回来（跟手动点开走同一条链路）。
+  useEffect(() => {
+    if (!open || !allProfiles || profileLoadedRef.current) return;
+    void loadProfileSources();
+  }, [open, allProfiles]);
+
+  /**
+   * V226: 跨配置条目要「定位」时得先把那个配置加载成当前配置 —— 复用配置菜单里的切换流程
+   * （存盘当前配置 → 读目标配置 → importConfig → flush → 记住活动配置）。
+   * 纯启动项目不需要切换，所以只有 locate / 跳目录 / 便签才走这里。
+   */
+  async function ensureProfileActive(entry: PaletteEntry) {
+    const targetId = entry.profileId;
+    if (!targetId) return true;
+    const activeId = getActiveConfigProfileId() || '';
+    if (activeId === targetId) return true;
+    const label = entry.profileName || '未命名配置';
+    const targetConfig = await getConfigProfileConfig(targetId);
+    if (!targetConfig) throw new Error(`配置「${label}」的数据已不存在。`);
+    if (activeId) await saveConfigProfileConfig(activeId, exportConfig());
+    importConfig(targetConfig, { keepItemClipboard: true });
+    flushAppStorePersistence();
+    setActiveConfigProfileId(targetId);
+    profileCacheRef.current = null;
+    // V234: 换了当前配置，其它配置的条目池要重读 —— 否则「全配置」会一直用切换前的旧数据。
+    profileLoadedRef.current = false;
+    if (allProfiles) void loadProfileSources();
+    showLauncherNotice(`已切换到配置「${label}」`);
+    return true;
+  }
 
   function locate(groupId?: string, directoryId?: string, itemId?: string) {
     if (groupId) setActiveGroup(groupId);
@@ -89,11 +240,15 @@ function GlobalSearchContent({ open, onClose, closing }: GlobalSearchProps) {
     try {
       if (entry.kind === 'item' && entry.item) {
         const action = alternate ? settings.ctrlEnterAction : settings.enterAction;
-        if (action === 'locate') locate(entry.groupId, entry.directoryId, entry.item.id);
-        else await launchItem(entry.item);
+        if (action === 'locate') {
+          await ensureProfileActive(entry);
+          locate(entry.groupId, entry.directoryId, entry.item.id);
+        } else await launchItem(entry.item);
       } else if (entry.kind === 'group') {
+        await ensureProfileActive(entry);
         locate(entry.groupId);
       } else if (entry.kind === 'directory' || entry.kind === 'note') {
+        await ensureProfileActive(entry);
         locate(entry.groupId, entry.directoryId);
       } else if (entry.kind === 'setting') {
         openSettingsEntry(entry);
@@ -142,6 +297,14 @@ function GlobalSearchContent({ open, onClose, closing }: GlobalSearchProps) {
       onExecute={executeEntry}
       onNavigate={navigateEntry}
       getActionSwitchState={(entry) => entry.id === 'command:toggle-pin' ? behavior.alwaysOnTop : false}
+      allProfiles={allProfiles}
+      allProfilesLoading={profileLoading}
+      allProfilesError={profileError}
+      allProfilesCount={profileTotal}
+      extraEntries={extraEntries}
+      onToggleAllProfiles={toggleAllProfiles}
+      searchNotesOnly={searchNotesOnly}
+      onToggleSearchNotesOnly={toggleSearchNotesOnly}
     />
   );
 }

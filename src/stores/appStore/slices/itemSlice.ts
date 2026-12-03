@@ -2,6 +2,7 @@ import { cloneShortcutItemsForCopy, snapshotShortcutItems } from '../../../lib/i
 import { orderIds, reindex, restoreCustomOrder } from '../../../lib/sort';
 import type { Directory, Group, ShortcutItem } from '../../../types';
 import type { AppSliceCreator, ItemActions } from '../types';
+import { rangeIds } from '../../../lib/navSelection';
 
 function collectItemsByIds(groups: readonly Group[], itemIds: readonly string[]): ShortcutItem[] {
   const uniqueIds = Array.from(new Set(itemIds.filter(Boolean)));
@@ -69,13 +70,15 @@ export const createItemSlice: AppSliceCreator<ItemActions> = (set, get) => ({
       }),
     })),
   })),
+  // v254: 点一次就顺手把「连选起点」挪过来，下一次 Shift 从这里量。
   selectItem: (itemId, append = false) => set((state) => {
-    if (!append) return { selectedItemIds: [itemId], selectedNavTarget: null };
+    if (!append) return { selectedItemIds: [itemId], itemSelectionAnchor: itemId, selectedNavTarget: null };
     const exists = state.selectedItemIds.includes(itemId);
     return {
       selectedItemIds: exists
         ? state.selectedItemIds.filter((id) => id !== itemId)
         : [...state.selectedItemIds, itemId],
+      itemSelectionAnchor: itemId,
       selectedNavTarget: null,
     };
   }),
@@ -87,6 +90,23 @@ export const createItemSlice: AppSliceCreator<ItemActions> = (set, get) => ({
       selectedNavTarget: null,
     };
   }),
+  // v254: Shift 连选。起点不在当前显示顺序里（换了目录 / 搜索词改了）就退化成单点，
+  // 与目录那套 rangeIds 返回空数组时的处理一致。
+  selectItemRange: (itemId) => set((state) => {
+    const anchor = state.itemSelectionAnchor;
+    const ranged = anchor ? rangeIds(state.itemViewOrder, anchor, itemId) : [];
+    if (!ranged.length) {
+      return { selectedItemIds: [itemId], itemSelectionAnchor: itemId, selectedNavTarget: null };
+    }
+    // 连按 Shift 时起点不动，是以同一个锚点重新量范围（Windows 资源管理器口径）。
+    return { selectedItemIds: ranged, selectedNavTarget: null };
+  }),
+  setItemSelectionAnchor: (itemId) => set({ itemSelectionAnchor: itemId }),
+  setItemViewOrder: (itemIds) => set((state) => {
+    const same = itemIds.length === state.itemViewOrder.length
+      && itemIds.every((id, index) => id === state.itemViewOrder[index]);
+    return same ? {} : { itemViewOrder: itemIds };
+  }),
   beginMultiSelect: (itemId) => set((state) => ({
     multiSelectMode: true,
     selectedItemIds: itemId
@@ -94,8 +114,8 @@ export const createItemSlice: AppSliceCreator<ItemActions> = (set, get) => ({
       : state.selectedItemIds,
     selectedNavTarget: null,
   })),
-  finishMultiSelect: () => set({ multiSelectMode: false, selectedItemIds: [] }),
-  clearSelection: () => set({ selectedItemIds: [], multiSelectMode: false }),
+  finishMultiSelect: () => set({ multiSelectMode: false, selectedItemIds: [], itemSelectionAnchor: null }),
+  clearSelection: () => set({ selectedItemIds: [], multiSelectMode: false, itemSelectionAnchor: null }),
   setItemLabelLines: (itemId, lines) => set((state) => ({
     groups: state.groups.map((group) => ({
       ...group,

@@ -1,9 +1,12 @@
 import { useEffect, useState, type ReactNode } from 'react';
+import { invoke } from '@tauri-apps/api/core';
+import { open } from '@tauri-apps/plugin-dialog';
 import type { DisplaySettings } from '../../types';
-import type { GlobalSearchSettings, TransferStationSettings, ImageBrowserSettings, IconResolveMode } from '../../utils/v16Types';
-import { DEFAULT_GLOBAL_SEARCH_SETTINGS, DEFAULT_TRANSFER_STATION_SETTINGS, DEFAULT_IMAGE_BROWSER_SETTINGS } from '../../utils/v16Types';
+import type { GlobalSearchSettings, TransferStationSettings, ImageBrowserSettings, IconResolveMode, QuickerOcrConfig } from '../../utils/v16Types';
+import { DEFAULT_GLOBAL_SEARCH_SETTINGS, DEFAULT_TRANSFER_STATION_SETTINGS, DEFAULT_IMAGE_BROWSER_SETTINGS, DEFAULT_ADD_IMAGE_DIR } from '../../utils/v16Types';
 import { useAppStore } from '../../stores/appStore';
 import { formatShortcut } from '../../lib/keyboardShortcuts';
+import { normalizeQuickerOcr } from '../../lib/quickerOcr';
 
 interface SearchProps {
   globalSearch?: Partial<GlobalSearchSettings>;
@@ -342,8 +345,47 @@ export function TransferStationSettingsSection({ transferStation, onChangeTransf
 
 export function ImageBrowserSettingsSection({ imageBrowser, onChangeImageBrowser }: ImageProps) {
   const image = { ...DEFAULT_IMAGE_BROWSER_SETTINGS, ...imageBrowser };
-  const sectionIds = ['preview', 'actions'] as const;
+  const quicker = normalizeQuickerOcr(image.quickerOcr);
+  const [probeBusy, setProbeBusy] = useState(false);
+  const [probeMessage, setProbeMessage] = useState('');
+  const sectionIds = ['preview', 'addImage', 'ocr', 'actions'] as const;
   const { collapsedSections, rememberCollapseState, setRememberCollapseState, applyCollapsedSections, toggleSection } = useCollapsedSections('settings.image', sectionIds);
+
+  const patchQuicker = (patch: Partial<QuickerOcrConfig>) => {
+    onChangeImageBrowser({ quickerOcr: normalizeQuickerOcr({ ...quicker, ...patch }) });
+  };
+
+  // v249：从磁盘挑「添加图片」的默认目录。取消选择就什么都不改。
+  const pickAddImageDir = async () => {
+    const picked = await open({
+      directory: true,
+      multiple: false,
+      title: '选择添加图片的默认文件夹',
+      defaultPath: image.addImageDir || undefined,
+    });
+    if (typeof picked === 'string' && picked.trim()) {
+      onChangeImageBrowser({ addImageDir: picked });
+    }
+  };
+
+  // v232：只发一个空正文探连通性 —— 400 说明服务通了、令牌也过了，
+  // 401/404 才是真问题。不碰剪贴板，也不会真的跑一次识字。
+  const probeQuicker = async () => {
+    setProbeBusy(true);
+    setProbeMessage('');
+    try {
+      const message = await invoke<string>('quicker_ocr_probe', {
+        port: quicker.port,
+        secure: quicker.secure,
+        token: quicker.token,
+      });
+      setProbeMessage(`✅ ${message}`);
+    } catch (error) {
+      setProbeMessage(`❌ ${String(error)}`);
+    } finally {
+      setProbeBusy(false);
+    }
+  };
 
   return (
     <section className="settings-section settings-section-stack narrow-section">
@@ -402,6 +444,148 @@ export function ImageBrowserSettingsSection({ imageBrowser, onChangeImageBrowser
             <option value="hidden">不显示</option>
           </select>
         </div>
+      </SettingsCollapseBlock>
+
+      <SettingsCollapseBlock
+        id="ocr"
+        title="取字引擎"
+        hint="双击图片放大后框选复制图中的文字"
+        collapsed={collapsedSections.has('ocr')}
+        onToggle={() => toggleSection('ocr')}
+      >
+        <div className="field-row">
+          <label>识别引擎</label>
+          <select
+            className="soft-input"
+            value={image.ocrEngine === 'quicker' ? 'quicker' : 'local'}
+            onChange={(event) => onChangeImageBrowser({ ocrEngine: event.target.value as 'local' | 'quicker' })}
+            aria-label="识别引擎"
+          >
+            <option value="local">PP-OCRv6 Medium（本地高精度）</option>
+            <option value="quicker">Quicker 识字服务（纯文本）</option>
+          </select>
+        </div>
+        {image.ocrEngine === 'quicker' ? (
+          <>
+            <div className="field-row">
+              <label>HTTP 端口</label>
+              <input
+                className="soft-input"
+                type="number"
+                min={1}
+                max={65535}
+                value={quicker.port}
+                onChange={(event) => patchQuicker({ port: Number(event.target.value) })}
+                aria-label="Quicker HTTP 端口"
+              />
+            </div>
+            <label className="check-row">
+              <input type="checkbox" checked={quicker.secure} onChange={(event) => patchQuicker({ secure: event.target.checked })} />
+              安全连接（HTTPS，域名 127-0-0-1.lan.quicker.cc）
+            </label>
+            <div className="field-row">
+              <label>令牌</label>
+              <input
+                className="soft-input"
+                type="password"
+                value={quicker.token}
+                placeholder="Quicker 设置 → 连接 → 生成令牌"
+                onChange={(event) => patchQuicker({ token: event.target.value })}
+                aria-label="Quicker 访问令牌"
+              />
+            </div>
+            <div className="field-row">
+              <label>动作 ID</label>
+              <input
+                className="soft-input"
+                value={quicker.action}
+                placeholder="装「识字」步骤的动作，或动作库里现成的识字动作"
+                onChange={(event) => patchQuicker({ action: event.target.value })}
+                aria-label="Quicker 动作 ID"
+              />
+            </div>
+            <div className="field-row">
+              <label>结果怎么取回</label>
+              <select
+                className="soft-input"
+                value={quicker.delivery}
+                onChange={(event) =>
+                  patchQuicker({ delivery: event.target.value as 'returnValue' | 'clipboard' })
+                }
+                aria-label="Quicker 结果取回方式"
+              >
+                <option value="clipboard">剪贴板取回（现成动作就能用）</option>
+                <option value="returnValue">动作返回值（要自己搭包装动作）</option>
+              </select>
+            </div>
+            <div className="field-row">
+              <label>最长等待：{Math.round(quicker.maxWaitMs / 1000)} 秒</label>
+              <input
+                type="range"
+                min={3}
+                max={60}
+                step={1}
+                value={Math.round(quicker.maxWaitMs / 1000)}
+                onChange={(event) => patchQuicker({ maxWaitMs: Number(event.target.value) * 1000 })}
+              />
+            </div>
+            <div className="field-row">
+              <label>连接自检</label>
+              <button className="soft-button" type="button" disabled={probeBusy} onClick={() => void probeQuicker()}>
+                {probeBusy ? '检测中…' : '测试连接'}
+              </button>
+            </div>
+            {probeMessage && <p className="settings-hint">{probeMessage}</p>}
+            <p className="settings-hint">
+              先在 Quicker 的「设置 → 连接 → HTTP / WebSocket服务」里开服务、生成令牌、点「应用设置」；再把一个识字动作的 ID 填在上面。
+              <br />
+              「剪贴板取回」= 我们把图放进剪贴板，动作自己读、把结果复制回剪贴板，跑完我们读走 —— 动作库里现成的识字动作大多能直接用，不必改造（前提是它真从剪贴板取图、并会把文字复制出去）。
+              「动作返回值」= 动作把文字作为返回值带回，需要自己搭一个「接图片路径 → 识字 → 设为返回值」的动作。
+              <br />
+              Quicker 只回纯文本、没有字符坐标，所以这一档取到的是整段文字（识别完直接进剪贴板），不能像本地引擎那样逐字框选；失败会自动退回落本地 PP-OCRv6。
+            </p>
+          </>
+        ) : (
+          <p className="settings-hint">
+            检测和识别均使用 PP-OCRv6 Medium，支持中文繁简、英文、数字和逐字选择。图片在本机处理；首次加载和大图识别可能需要稍候。
+          </p>
+        )}
+      </SettingsCollapseBlock>
+
+      <SettingsCollapseBlock
+        id="addImage"
+        title="添加图片"
+        hint="选图对话框从哪个文件夹开始"
+        collapsed={collapsedSections.has('addImage')}
+        onToggle={() => toggleSection('addImage')}
+      >
+        <div className="field-row">
+          <label>默认目录</label>
+          <input
+            className="soft-input"
+            value={image.addImageDir}
+            placeholder={DEFAULT_ADD_IMAGE_DIR}
+            onChange={(event) => onChangeImageBrowser({ addImageDir: event.target.value })}
+            aria-label="添加图片的默认目录"
+          />
+        </div>
+        <div className="field-row">
+          <label>从磁盘挑</label>
+          <button className="soft-button" type="button" onClick={() => void pickAddImageDir()}>
+            选择文件夹…
+          </button>
+          <button
+            className="soft-button"
+            type="button"
+            onClick={() => onChangeImageBrowser({ addImageDir: DEFAULT_IMAGE_BROWSER_SETTINGS.addImageDir })}
+          >
+            恢复默认
+          </button>
+        </div>
+        <p className="settings-hint">
+          内容区右键「添加图片」和图片浏览器里的「添加图片」都从这个目录开始打开；下面各分类子目录照常显示，选起来不用再一层层翻。
+          填一个不存在的目录也没关系 —— 探测不到就退回系统默认位置，不会卡住。
+        </p>
       </SettingsCollapseBlock>
 
       <SettingsCollapseBlock

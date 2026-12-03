@@ -31,6 +31,19 @@ describe('v129 item click actions', () => {
     expect(getItemCopyPayload(urlItem, 'copy-name-path')?.text).toBe(`${urlItem.name}\n${urlItem.path}`);
   });
 
+  it('copies text-box content instead of the empty path', () => {
+    const textItem: ShortcutItem = {
+      id: 'item-text',
+      name: '第一行',
+      path: '',
+      type: 'text',
+      order: 0,
+      textBox: { text: '第一行\n第二行', width: 260, height: 140 },
+    };
+    expect(getItemCopyPayload(textItem, 'copy-path')).toEqual({ text: '第一行\n第二行', label: '文本内容' });
+    expect(getItemCopyPayload(textItem, 'copy-name-path')?.text).toBe(`第一行\n第一行\n第二行`);
+  });
+
   it('normalizes only supported persisted actions', () => {
     expect(normalizeItemClickAction('copy-name-path')).toBe('copy-name-path');
     expect(normalizeItemClickAction('bad-action')).toBeUndefined();
@@ -45,6 +58,6 @@ describe('v129 item click actions', () => {
     }, 'double', true);
     expect(hint).toContain('单击：复制网址');
     expect(hint).toContain('双击：复制名称');
-    expect(hint).toContain('长按拖动排序');
+    expect(hint).toContain('拖动排序');
   });
 });

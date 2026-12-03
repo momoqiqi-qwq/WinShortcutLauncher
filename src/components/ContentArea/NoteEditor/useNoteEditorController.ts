@@ -19,6 +19,20 @@ import {
   makeNoteSeparator,
 } from '../../../lib/noteEditor';
 import { registerActiveNoteFlush } from '../../../lib/noteDraftBridge';
+// v235: 输入 +86 这类国际区号时自动补国旗。
+import { annotateDialCodeFlags, applyDialCodeFlagOnInput } from '../../../lib/phoneFlag';
+// v228: 演示模式 —— 便签正文只显示前 3 位（只遮罩渲染，不动 directory.note）。
+import { maskPresentationText } from '../../../lib/presentationMode';
+// v236: 便签局部文字颜色 —— 颜色不写进正文，单独存区间表，跟着编辑平移。
+import {
+  adjustNoteColorRunsForEdit,
+  applyNoteColor as applyNoteColorRuns,
+  clearNoteColor as clearNoteColorRuns,
+  diffNoteEdits,
+  readNoteColorRuns,
+  writeNoteColorRuns,
+  type NoteColorRun,
+} from '../../../lib/noteTextColors';
 
 interface NoteEditorControllerProps {
   directory: Directory;
@@ -34,13 +48,33 @@ interface SavedSelection {
 
 export function useNoteEditorController({ directory }: NoteEditorControllerProps) {
   const noteSettings = useAppStore((state) => state.notes);
+  // v179: 便签字号同样跟随「设置 → 字体 → 整体字号」缩放。
+  const noteFontScale = useAppStore((state) => state.display.fontScale ?? 1);
   const setDirectoryNote = useAppStore((state) => state.setDirectoryNote);
   const setDirectoryNoteLineNumbers = useAppStore((state) => state.setDirectoryNoteLineNumbers);
   const updateNoteSettings = useAppStore((state) => state.updateNoteSettings);
+  // v228: 演示模式：便签只读、正文只露前 3 位，绝不把遮罩后的文字写回 directory.note。
+  const presentationMode = useAppStore((state) => state.display.presentationMode === true);
+  const linkedReadOnly = directory.kind === 'link';
+  const readOnly = presentationMode || linkedReadOnly;
   const [draftNote, setDraftNote] = useState(directory.note ?? '');
   const [saveStatus, setSaveStatus] = useState<'saved' | 'pending'>('saved');
-  const [noteMenu, setNoteMenu] = useState<{ x: number; y: number; lineStart: number } | null>(null);
+  const [noteMenu, setNoteMenu] = useState<{
+    x: number;
+    y: number;
+    lineStart: number;
+    /** v236: 上色范围（右键那一刻的选区；没选东西就是光标所在整行） */
+    colorStart: number;
+    colorEnd: number;
+    colorTarget: 'selection' | 'line';
+    activeColor: string | null;
+  } | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const colorLayerRef = useRef<HTMLDivElement | null>(null);
+  const [colorRuns, setColorRuns] = useState<NoteColorRun[]>([]);
+  const colorRunsRef = useRef<NoteColorRun[]>([]);
+  const colorPersistTimerRef = useRef<number | null>(null);
+  const colorLoadedRef = useRef(false);
   const lineGutterRef = useRef<HTMLDivElement | null>(null);
   const selectionBeforeMenuRef = useRef<SavedSelection | null>(null);
   const saveTimerRef = useRef<number | null>(null);
@@ -48,10 +82,16 @@ export function useNoteEditorController({ directory }: NoteEditorControllerProps
   const draftRef = useRef(directory.note ?? '');
   const lastCommittedRef = useRef(directory.note ?? '');
 
-  const showLineNumbers = noteSettings.lineNumberScope === 'current'
+  const showLineNumbers = !presentationMode && (noteSettings.lineNumberScope === 'current'
     ? Boolean(directory.noteShowLineNumbers)
-    : Boolean(noteSettings.showLineNumbers);
-  const actualLineCount = useMemo(() => Math.max(1, draftNote.split('\n').length), [draftNote]);
+    : Boolean(noteSettings.showLineNumbers));
+  // v228: 显示用正文。演示模式下只露前 3 位，真实内容始终留在 draftRef / directory.note 里，
+  // 千万别把 displayNote 写回 store。
+  const displayNote = useMemo(
+    () => (presentationMode ? maskPresentationText(draftNote) : draftNote),
+    [presentationMode, draftNote],
+  );
+  const actualLineCount = useMemo(() => Math.max(1, displayNote.split('\n').length), [displayNote]);
   const [renderedLineCount, setRenderedLineCount] = useState(actualLineCount);
   const [lineRowHeights, setLineRowHeights] = useState<number[]>([]);
   const lineNumbers = useMemo(
@@ -59,7 +99,7 @@ export function useNoteEditorController({ directory }: NoteEditorControllerProps
     [actualLineCount, renderedLineCount],
   );
   const editorStyle = {
-    '--note-font-size': `${noteSettings.fontSize ?? 15}px`,
+    '--note-font-size': `${Math.round((noteSettings.fontSize ?? 15) * noteFontScale * 100) / 100}px`,
     '--note-line-height': String(noteSettings.lineHeight ?? 1.7),
     '--note-padding': `${noteSettings.padding ?? 16}px`,
     '--note-radius': `${noteSettings.radius ?? 16}px`,
@@ -87,8 +127,45 @@ export function useNoteEditorController({ directory }: NoteEditorControllerProps
 
   useEffect(() => () => commitDraft(), [commitDraft]);
 
+  // ---- v236: 文字颜色的持久化（防抖写 localStorage，切便签 / 卸载时兜底 flush） ----
+  const clearColorPersistTimer = useCallback(() => {
+    if (colorPersistTimerRef.current !== null) {
+      window.clearTimeout(colorPersistTimerRef.current);
+      colorPersistTimerRef.current = null;
+    }
+  }, []);
+
+  const flushColorRuns = useCallback(() => {
+    clearColorPersistTimer();
+    // v236: 还没为当前便签读过颜色时不能写 —— 首屏 effect 先 flush 后 read，
+    // 不挡住就会拿空数组把 localStorage 里存着的颜色覆掉（刷新后颜色全没）。
+    if (!colorLoadedRef.current || !directoryIdRef.current) return;
+    writeNoteColorRuns(directoryIdRef.current, colorRunsRef.current, draftRef.current.length);
+  }, [clearColorPersistTimer]);
+
+  const scheduleColorPersist = useCallback(() => {
+    clearColorPersistTimer();
+    colorPersistTimerRef.current = window.setTimeout(() => {
+      colorPersistTimerRef.current = null;
+      writeNoteColorRuns(directoryIdRef.current, colorRunsRef.current, draftRef.current.length);
+    }, 320);
+  }, [clearColorPersistTimer]);
+
+  const setRuns = useCallback((next: NoteColorRun[]) => {
+    colorRunsRef.current = next;
+    setColorRuns(next);
+  }, []);
+
+  useEffect(() => () => {
+    clearColorPersistTimer();
+    if (!colorLoadedRef.current || !directoryIdRef.current) return;
+    writeNoteColorRuns(directoryIdRef.current, colorRunsRef.current, draftRef.current.length);
+  }, [clearColorPersistTimer]);
+
   useEffect(() => {
     commitDraft();
+    flushColorRuns();
+    colorLoadedRef.current = false;
     const nextNote = directory.note ?? '';
     directoryIdRef.current = directory.id;
     draftRef.current = nextNote;
@@ -96,6 +173,11 @@ export function useNoteEditorController({ directory }: NoteEditorControllerProps
     setDraftNote(nextNote);
     setSaveStatus('saved');
     setNoteMenu(null);
+    const stored = readNoteColorRuns(directory.id, nextNote.length);
+    colorRunsRef.current = stored;
+    setColorRuns(stored);
+    colorLoadedRef.current = true;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [directory.id]);
 
   // v150: 拖入便签前需要先把草稿落盘，否则拖拽写入的内容会被自动保存覆盖。
@@ -106,6 +188,14 @@ export function useNoteEditorController({ directory }: NoteEditorControllerProps
     const incoming = directory.note ?? '';
     if (incoming === lastCommittedRef.current) return;
     clearSaveTimer();
+    // v236: 外部（拖拽 / 另一处编辑）换了正文，颜色区间跟着这次差值一起平移。
+    const edit = diffNoteEdits(lastCommittedRef.current, incoming);
+    if (edit && colorRunsRef.current.length) {
+      const adjusted = adjustNoteColorRunsForEdit(colorRunsRef.current, edit, incoming.length);
+      colorRunsRef.current = adjusted;
+      setColorRuns(adjusted);
+      writeNoteColorRuns(directory.id, adjusted, incoming.length);
+    }
     directoryIdRef.current = directory.id;
     draftRef.current = incoming;
     lastCommittedRef.current = incoming;
@@ -259,6 +349,7 @@ export function useNoteEditorController({ directory }: NoteEditorControllerProps
 
   function handleScroll(event: UIEvent<HTMLTextAreaElement>) {
     if (lineGutterRef.current) lineGutterRef.current.scrollTop = event.currentTarget.scrollTop;
+    syncColorLayer(event.currentTarget);
     updateRenderedLineCount(event.currentTarget);
   }
 
@@ -288,15 +379,60 @@ export function useNoteEditorController({ directory }: NoteEditorControllerProps
     return getNoteLineStart(value, lineNumber);
   }
 
+  function restoreCaretAfterPatch(caret: number) {
+    window.requestAnimationFrame(() => {
+      const textarea = textareaRef.current;
+      if (!textarea) return;
+      const safe = Math.max(0, Math.min(caret, textarea.value.length));
+      textarea.selectionStart = safe;
+      textarea.selectionEnd = safe;
+    });
+  }
+
   function handleChange(value: string) {
-    setDraftNote(value);
+    // v228: 演示模式下便签是只读的，任何输入都不该进草稿（否则遮罩后的文字会被自动保存覆盖正文）。
+    if (readOnly) return;
+    // v235: 刚敲完一个国际区号（+86 / +852 …）就补上国旗，号码本身不动。
+    let nextValue = value;
+    let nextCaret: number | null = null;
+    if (noteSettings.phoneFlags !== false) {
+      const textarea = textareaRef.current;
+      const caret = textarea && textarea.value === value ? textarea.selectionStart : value.length;
+      const edit = applyDialCodeFlagOnInput(draftRef.current, value, caret);
+      if (edit) {
+        nextValue = edit.text;
+        nextCaret = edit.caret;
+      }
+    }
+    // v236: 正文变了，颜色区间跟着这次编辑平移（先算差值，再写 draft）。
+    const previousValue = draftRef.current;
+    if (colorRunsRef.current.length) {
+      const edit = diffNoteEdits(previousValue, nextValue);
+      if (edit) {
+        const adjusted = adjustNoteColorRunsForEdit(colorRunsRef.current, edit, nextValue.length);
+        setRuns(adjusted);
+        scheduleColorPersist();
+      }
+    }
+    setDraftNote(nextValue);
     setSaveStatus('pending');
-    draftRef.current = value;
+    draftRef.current = nextValue;
     clearSaveTimer();
     saveTimerRef.current = window.setTimeout(commitDraft, noteSettings.autosaveDelayMs ?? 450);
+    if (nextCaret !== null) restoreCaretAfterPatch(nextCaret);
+  }
+
+  /** v235: 便签右键「给号码加国旗」—— 一次性把正文里所有 +区号 补上旗。 */
+  function annotateDialFlags() {
+    setNoteMenu(null);
+    if (readOnly) return;
+    const result = annotateDialCodeFlags(draftRef.current);
+    if (!result.changed) return;
+    handleChange(result.text);
   }
 
   function ensureLineExists(lineNumber: number, textarea = textareaRef.current) {
+    if (readOnly) return draftRef.current;
     const target = Math.max(1, Math.round(lineNumber));
     const value = draftRef.current;
     const currentCount = getTextLineCount(value);
@@ -363,6 +499,70 @@ export function useNoteEditorController({ directory }: NoteEditorControllerProps
     textarea.scrollTop = selection.scrollTop;
   }
 
+  /** v236: 颜色层跟着 textarea 的滚动和滚动条宽度走，否则长行换行的位置会和正文错开。 */
+  function syncColorLayer(textarea = textareaRef.current) {
+    const layer = colorLayerRef.current;
+    if (!textarea || !layer) return;
+    const style = window.getComputedStyle(textarea);
+    const paddingRight = Number.parseFloat(style.paddingRight) || (noteSettings.padding ?? 16);
+    const scrollbar = Math.max(0, textarea.offsetWidth - textarea.clientWidth);
+    layer.style.paddingRight = `${paddingRight + scrollbar}px`;
+    layer.style.transform = `translate3d(${-textarea.scrollLeft}px, ${-textarea.scrollTop}px, 0)`;
+  }
+
+  useLayoutEffect(() => {
+    syncColorLayer();
+  });
+
+  /** v236: 右键那一刻算出「要上色的范围」和「现在是不是已经有统一颜色」。 */
+  function resolveColorTarget(textarea: HTMLTextAreaElement, lineNumber: number) {
+    const value = draftRef.current;
+    const selection = selectionBeforeMenuRef.current;
+    const start = Math.max(0, Math.min(selection?.start ?? textarea.selectionStart, value.length));
+    const end = Math.max(0, Math.min(selection?.end ?? textarea.selectionEnd, value.length));
+    if (end > start) {
+      const active = colorRunsRef.current.find((run) => run.start <= start && run.end >= end);
+      return { colorStart: start, colorEnd: end, colorTarget: 'selection' as const, activeColor: active?.color ?? null };
+    }
+    const lineStart = getLineStartFromValue(value, lineNumber);
+    const newline = value.indexOf('\n', lineStart);
+    const lineEnd = newline === -1 ? value.length : newline;
+    const active = lineEnd > lineStart
+      ? colorRunsRef.current.find((run) => run.start <= lineStart && run.end >= lineEnd)
+      : undefined;
+    return { colorStart: lineStart, colorEnd: lineEnd, colorTarget: 'line' as const, activeColor: active?.color ?? null };
+  }
+
+  function applyNoteColor(color: string) {
+    const menu = noteMenu;
+    if (readOnly || !menu) {
+      setNoteMenu(null);
+      return;
+    }
+    const length = draftRef.current.length;
+    if (menu.colorEnd <= menu.colorStart) {
+      setNoteMenu(null);
+      return;
+    }
+    const next = applyNoteColorRuns(colorRunsRef.current, menu.colorStart, menu.colorEnd, color, length);
+    setNoteMenu(null);
+    setRuns(next);
+    writeNoteColorRuns(directoryIdRef.current, next, length);
+  }
+
+  function clearNoteColor() {
+    const menu = noteMenu;
+    if (readOnly || !menu) {
+      setNoteMenu(null);
+      return;
+    }
+    const length = draftRef.current.length;
+    const next = clearNoteColorRuns(colorRunsRef.current, menu.colorStart, menu.colorEnd, length);
+    setNoteMenu(null);
+    setRuns(next);
+    writeNoteColorRuns(directoryIdRef.current, next, length);
+  }
+
   function handleMouseDown(event: MouseEvent<HTMLTextAreaElement>) {
     const textarea = event.currentTarget;
     if (event.button === 2) {
@@ -382,11 +582,16 @@ export function useNoteEditorController({ directory }: NoteEditorControllerProps
     if (!selectionBeforeMenuRef.current) saveSelectionForMenu(textarea);
     const lineNumber = getLineNumberFromY(textarea, event.clientY);
     const lineStart = getLineStartFromValue(draftRef.current, lineNumber);
-    setNoteMenu({ x: event.clientX, y: event.clientY, lineStart });
+    const colorTarget = resolveColorTarget(textarea, lineNumber);
+    setNoteMenu({ x: event.clientX, y: event.clientY, lineStart, ...colorTarget });
     window.requestAnimationFrame(restoreSelectionFromMenu);
   }
 
   function insertSeparator(separator: string) {
+    if (readOnly) {
+      setNoteMenu(null);
+      return;
+    }
     const value = draftRef.current;
     const lineStart = Math.max(
       0,
@@ -421,6 +626,11 @@ export function useNoteEditorController({ directory }: NoteEditorControllerProps
   return {
     noteSettings,
     draftNote,
+    /** v228: 真正渲染到 textarea 的正文；演示模式下是遮罩后的前 3 位。 */
+    displayNote,
+    presentationMode,
+    readOnly,
+    linkedReadOnly,
     saveStatus,
     showLineNumbers,
     lineNumbers,
@@ -438,6 +648,11 @@ export function useNoteEditorController({ directory }: NoteEditorControllerProps
     handleClick,
     openContextMenu,
     insertSeparator,
+    annotateDialFlags,
+    colorRuns,
+    colorLayerRef,
+    applyNoteColor,
+    clearNoteColor,
     closeMenu: () => setNoteMenu(null),
     setSeparatorLength: (length: number) => updateNoteSettings({ separatorLength: length }),
     dashSeparator: makeSeparator(noteSettings.dashSeparatorChar, noteSettings.separatorLength, '—'),

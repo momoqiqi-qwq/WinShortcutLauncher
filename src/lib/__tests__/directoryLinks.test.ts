@@ -10,8 +10,16 @@ import {
   linkedItemId,
   mirrorDirectory,
   mirrorGroupDirectories,
+  isLinkableDirectorySource,
+  getDirectoryContentKind,
+  describeLinkSource,
+  refreshLinkSourceLabels,
 } from '../directoryLinks';
 import { normalizeGroups } from '../../stores/appStore/normalizers';
+import { isMappedDirectory } from '../mappedFolder';
+import { isHtmlDirectory } from '../htmlFolder';
+import { isStartMenuDirectory } from '../startMenu';
+import { getDirectoryDisplayCount } from '../directoryExperience';
 
 function item(id: string, name: string, order: number): ShortcutItem {
   return { id, name, path: `C:\\Apps\\${name}.exe`, type: 'file', order };
@@ -88,6 +96,67 @@ describe('目录链接：镜像 id', () => {
 });
 
 describe('目录链接：跨配置同步', () => {
+  it.each(['all', 'notes', 'startMenu', 'mapped', 'html'] as const)('特殊源 %s 保留展示类型，保存重载与同步幂等', (kind) => {
+    const source = sourceConfig();
+    source[0].directories.push({ id: 'special', name: '特殊源', kind, order: 2, items: [],
+      note: kind === 'notes' ? '便签正文' : undefined,
+      mappedPath: kind === 'mapped' ? 'C:\\Files' : undefined,
+      htmlPath: kind === 'html' ? 'C:\\Pages' : undefined,
+      htmlNames: kind === 'html' ? { 'C:\\Pages\\index.html': '首页' } : undefined,
+      htmlView: kind === 'html' ? { preview: false, recursive: true } : undefined,
+    });
+    const sourceDirectory = source[0].directories[2];
+    expect(isLinkableDirectorySource(sourceDirectory)).toBe(true);
+    const target = targetConfig();
+    target[0].directories[0].link!.directoryId = 'special';
+    const resolve = () => source;
+    const first = applyLinkSources(target, resolve);
+    const linked = first.groups[0].directories[0];
+    expect(linked.kind).toBe('link');
+    expect(getDirectoryContentKind(linked)).toBe(kind);
+    expect(isMappedDirectory(linked)).toBe(kind === 'mapped');
+    expect(isHtmlDirectory(linked)).toBe(kind === 'html');
+    expect(isStartMenuDirectory(linked)).toBe(kind === 'startMenu');
+    if (kind === 'all') expect(linked.items.map(entry => entry.name)).toEqual(['VSCode', 'Git', '手册']);
+    if (kind === 'all') expect(getDirectoryDisplayCount(linked, target[0].directories)).toBe(3);
+    if (kind === 'notes') expect(linked.note).toBe('便签正文');
+    if (kind === 'mapped') expect(linked.mappedPath).toBe('C:\\Files');
+    if (kind === 'html') expect(linked.htmlPath).toBe('C:\\Pages');
+    const restored = normalizeGroups(JSON.parse(JSON.stringify(first.groups)));
+    expect(restored[0].directories[0]).toMatchObject({ kind: 'link', linkKind: kind, link: linked.link });
+    if (kind === 'mapped') expect(restored[0].directories[0].mappedPath).toBe(linked.mappedPath);
+    if (kind === 'html') expect(restored[0].directories[0]).toMatchObject({ htmlPath: linked.htmlPath, htmlNames: linked.htmlNames, htmlView: linked.htmlView });
+    expect(applyLinkSources(first.groups, resolve).changed).toBe(false);
+  });
+
+  it('特殊源换成普通源会清理旧路径和 HTML 设置，链接源与镜像源不可再链接', () => {
+    const source = sourceConfig();
+    const target = targetConfig();
+    Object.assign(target[0].directories[0], { linkKind: 'html', htmlPath: 'C:\\Old', htmlView: { preview: false } });
+    const first = applyLinkSources(target, () => source);
+    expect(first.groups[0].directories[0]).toMatchObject({ linkKind: 'normal' });
+    expect(first.groups[0].directories[0].htmlPath).toBeUndefined();
+    expect(first.groups[0].directories[0].htmlView).toBeUndefined();
+    expect(isLinkableDirectorySource(first.groups[0].directories[0])).toBe(false);
+    expect(isLinkableDirectorySource(mirrorDirectory(source[0].directories[0], 'g:owner', 0))).toBe(false);
+  });
+
+  it('HTML 链接的本地预览、隐藏和尺寸设置在同步后保留，源路径变化时重新初始化', () => {
+    const source = sourceConfig();
+    Object.assign(source[0].directories[0], { kind:'html', htmlPath:'C:\\Pages', htmlView:{preview:true} });
+    const first = applyLinkSources(targetConfig(), () => source);
+    const linked = first.groups[0].directories[0];
+    Object.assign(linked, { htmlView:{preview:false, showHidden:true}, htmlCards:{'page.html':{width:500,height:400}} });
+    expect(applyLinkSources(first.groups, () => source).changed).toBe(false);
+    const restored = normalizeGroups(JSON.parse(JSON.stringify(first.groups)));
+    const second = applyLinkSources(restored, () => source);
+    expect(second.groups[0].directories[0].htmlView).toMatchObject({preview:false,showHidden:true});
+    source[0].directories[0].htmlPath = 'C:\\Other';
+    const changed = applyLinkSources(second.groups, () => source);
+    expect(changed.groups[0].directories[0].htmlView).toEqual({preview:true});
+    expect(changed.groups[0].directories[0].htmlCards).toBeUndefined();
+  });
+
   it('链接子目录把另一个配置里的项目同步进来，并保留本地项目', () => {
     const source = sourceConfig();
     const target = targetConfig();
@@ -230,5 +299,156 @@ describe('目录链接：跨配置持久化', () => {
     );
     expect(groups[0].directories[0].kind).toBe('normal');
     expect(groups[0].directories[0].link).toBeUndefined();
+  });
+});
+
+describe('链接源描述（v256：跨配置不再误报已过期）', () => {
+  const groups: Group[] = [
+    {
+      id: 'g-work',
+      name: '工作',
+      order: 0,
+      directories: [
+        { id: 'd-tools', name: '工具', order: 0, kind: 'normal', items: [] },
+      ],
+    },
+  ];
+
+  it('同配置链接用当前 groups 里的实时名字', () => {
+    expect(describeLinkSource(
+      { profileId: '', groupId: 'g-work', directoryId: 'd-tools' },
+      { groups, activeProfileId: 'p-now' },
+    )).toBe('工作 › 工具');
+  });
+
+  it('跨配置链接显示源路径快照，而不是「已过期的链接源」', () => {
+    expect(describeLinkSource(
+      { profileId: 'p-ai', profileName: 'AI', groupId: 'g-work', directoryId: 'd-tools', sourceLabel: '工作 › 工具' },
+      { groups, activeProfileId: 'p-now' },
+    )).toBe('AI › 工作 › 工具');
+  });
+
+  it('跨配置且没有快照时只说「链接源」，不下「已过期」的结论', () => {
+    const text = describeLinkSource(
+      { profileId: 'p-ai', profileName: 'AI', groupId: 'g-work' },
+      { groups, activeProfileId: 'p-now' },
+    );
+    expect(text).toBe('AI › 链接源');
+    expect(text).not.toContain('过期');
+  });
+
+  it('同配置但源子目录被删时明确指出', () => {
+    expect(describeLinkSource(
+      { profileId: '', groupId: 'g-work', directoryId: 'd-gone' },
+      { groups, activeProfileId: 'p-now' },
+    )).toBe('工作 › （源子目录已不存在）');
+  });
+
+  it('同配置但源父目录被删，有快照就用快照并标注', () => {
+    expect(describeLinkSource(
+      { profileId: '', groupId: 'g-gone', directoryId: 'd-tools', sourceLabel: '工作 › 工具' },
+      { groups, activeProfileId: 'p-now' },
+    )).toBe('工作 › 工具（源已不存在）');
+  });
+
+  it('什么都没有时仍然说明已过期', () => {
+    expect(describeLinkSource(
+      { profileId: '', groupId: 'g-gone' },
+      { groups, activeProfileId: 'p-now' },
+    )).toBe('已过期的链接源');
+  });
+
+  it('normalizeGroups 保留 sourceLabel', () => {
+    const normalized = normalizeGroups([
+      {
+        id: 'g-main',
+        name: '主目录',
+        order: 0,
+        directories: [
+          {
+            id: 'd-link',
+            name: '工具',
+            order: 0,
+            kind: 'link',
+            link: { profileId: 'p-ai', profileName: 'AI', sourceLabel: '工作 › 工具', groupId: 'g-work', directoryId: 'd-tools' },
+            items: [],
+          },
+        ],
+      },
+    ]);
+    expect(normalized[0].directories[0].link?.sourceLabel).toBe('工作 › 工具');
+  });
+});
+
+describe('链接源快照刷新（v256）', () => {
+  const sourceGroups: Group[] = [
+    {
+      id: 'g-work',
+      name: '工作',
+      order: 0,
+      directories: [
+        { id: 'd-tools', name: '工具', order: 0, kind: 'normal', items: [] },
+      ],
+    },
+  ];
+  const resolve = (profileId: string) => (profileId === 'p-ai' ? sourceGroups : undefined);
+
+  const build = (link: Group['link'], directoryLink?: Directory['link']): Group[] => [
+    {
+      id: 'g-dst',
+      name: '镜像',
+      order: 0,
+      ...(link ? { link } : {}),
+      directories: directoryLink
+        ? [{ id: 'd-dst', name: '工具', order: 0, kind: 'link', link: directoryLink, items: [] }]
+        : [],
+    },
+  ];
+
+  it('给没有快照的老数据补上源路径', () => {
+    const groups = build(undefined, { profileId: 'p-ai', profileName: 'AI', groupId: 'g-work', directoryId: 'd-tools' });
+    const result = refreshLinkSourceLabels(groups, resolve, 'p-now');
+    expect(result.changed).toBe(true);
+    expect(result.groups[0].directories[0].link?.sourceLabel).toBe('工作 › 工具');
+  });
+
+  it('快照已经是最新时不换引用', () => {
+    const groups = build(undefined, {
+      profileId: 'p-ai', profileName: 'AI', sourceLabel: '工作 › 工具', groupId: 'g-work', directoryId: 'd-tools',
+    });
+    const result = refreshLinkSourceLabels(groups, resolve, 'p-now');
+    expect(result.changed).toBe(false);
+    expect(result.groups).toBe(groups);
+  });
+
+  it('源改名后快照跟着更新', () => {
+    const renamed: Group[] = [{ ...sourceGroups[0], name: '上班', directories: [{ id: 'd-tools', name: '兵器', order: 0, kind: 'normal', items: [] }] }];
+    const groups = build(undefined, {
+      profileId: 'p-ai', sourceLabel: '工作 › 工具', groupId: 'g-work', directoryId: 'd-tools',
+    });
+    const result = refreshLinkSourceLabels(groups, (id) => (id === 'p-ai' ? renamed : undefined), 'p-now');
+    expect(result.groups[0].directories[0].link?.sourceLabel).toBe('上班 › 兵器');
+  });
+
+  it('源父目录链接也能补快照（没有 directoryId）', () => {
+    const groups = build({ profileId: 'p-ai', profileName: 'AI', groupId: 'g-work' });
+    const result = refreshLinkSourceLabels(groups, resolve, 'p-now');
+    expect(result.groups[0].link?.sourceLabel).toBe('工作');
+  });
+
+  it('源被删时不乱写，保留原快照', () => {
+    const groups = build(undefined, {
+      profileId: 'p-ai', sourceLabel: '旧 › 旧', groupId: 'g-gone', directoryId: 'd-gone',
+    });
+    const result = refreshLinkSourceLabels(groups, resolve, 'p-now');
+    expect(result.changed).toBe(false);
+    expect(result.groups[0].directories[0].link?.sourceLabel).toBe('旧 › 旧');
+  });
+
+  it('同配置链接不碰（实时名字本来就拿得到）', () => {
+    const groups = build({ profileId: '', groupId: 'g-work' });
+    const result = refreshLinkSourceLabels(groups, () => sourceGroups, 'p-now');
+    expect(result.changed).toBe(false);
+    expect(result.groups).toBe(groups);
   });
 });

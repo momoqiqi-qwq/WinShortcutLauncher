@@ -19,6 +19,8 @@ export async function refreshShortcutIcon(
   options: { forceRefresh?: boolean } = {}
 ) {
   const forceRefresh = options.forceRefresh === true;
+  // v193: 文本框不画图标，没有可刷新的对象。
+  if (item.type === 'text') return '';
   if (item.type === 'url') {
     if (display.autoSaveWebsiteIcon !== false) {
       const localIcon = await invoke<string>('fetch_website_favicon', {

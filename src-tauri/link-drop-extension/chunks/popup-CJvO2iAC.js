@@ -1,0 +1,1 @@
+import{a as e,i as t,n,r,t as i}from"./app-BBkL-78G.js";var a=e(t(),1),o=r(),s=n(),c=document.getElementById(`root`);c&&(c.innerHTML=``,(0,o.createRoot)(c).render((0,s.jsx)(a.StrictMode,{children:(0,s.jsx)(i,{})})));

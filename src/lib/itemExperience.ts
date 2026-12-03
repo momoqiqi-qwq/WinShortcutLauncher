@@ -56,6 +56,6 @@ export function shouldLaunchItemFromInteraction(
 }
 
 export function getItemActivationHint(launchMode: 'single' | 'double', customSort: boolean) {
-  if (launchMode === 'single') return customSort ? '单击启动；长按拖动排序；右键管理' : '单击启动；右键管理';
+  if (launchMode === 'single') return customSort ? '单击启动；拖动排序；右键管理' : '单击启动；右键管理';
   return customSort ? '双击启动；拖动排序；右键管理' : '双击启动；右键管理';
 }

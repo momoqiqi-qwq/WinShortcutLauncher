@@ -13,6 +13,8 @@ import {
   DeferredDropImportDialog,
   DeferredGlobalSearch,
   DeferredImageBrowser,
+  DeferredImageViewer,
+  DeferredLinkDrop,
   DeferredSettingsPanel,
   DeferredTransferStation,
   useDeferredPanelPreload,
@@ -24,10 +26,13 @@ import { useEdgeStripStyleSync } from './hooks/useEdgeStripStyleSync';
 import { useWindowDrag } from './hooks/useWindowDrag';
 import { useWindowBoundsGuard } from './hooks/useWindowBoundsGuard';
 import { useAutoSave } from './hooks/useAutoSave';
+import { useGitHubBackup } from './hooks/useGitHubBackup';
 import { useCtrlWheelZoom } from './hooks/useCtrlWheelZoom';
 import { useThemedFormControls } from './hooks/useThemedFormControls';
 import type { ContextMenuState } from './types';
 import { useAppStore } from './stores/appStore';
+// v199: 图片放大预览是独立 store —— 全屏浮层开着的时候要暂停贴边隐藏和拖入处理。
+import { useImageViewerStore } from './stores/imageViewerStore';
 import { UiDialogHost } from './components/UiDialog/UiDialogHost';
 import { RainbowEffects } from './components/RainbowEffects/RainbowEffects';
 import { BackgroundMediaLayer } from './components/BackgroundMedia/BackgroundMedia';
@@ -39,6 +44,7 @@ import { useWebsiteDropController } from './hooks/useWebsiteDropController';
 import { useGlobalShortcutRouter } from './hooks/useGlobalShortcutRouter';
 import { useOverlayRouter } from './hooks/useOverlayRouter';
 import { useDirectoryLinkSync } from './hooks/useDirectoryLinkSync';
+import { useLinkDropLanding } from './hooks/useLinkDropLanding';
 import { LinkSourcePicker } from './components/LinkSourcePicker/LinkSourcePicker';
 import './components/RainbowEffects/RainbowEffects.css';
 
@@ -48,9 +54,11 @@ function App() {
   useThemeInstaller();
   useThemedFormControls();
   useAutoSave();
+  useGitHubBackup();
   useCtrlWheelZoom();
   useDeferredPanelPreload();
   useDirectoryLinkSync();
+  useLinkDropLanding();
   const behavior = useAppStore((state) => state.behavior);
   useEffect(() => {
     void invoke('set_window_persistence_settings', {
@@ -90,25 +98,24 @@ function App() {
   }, [display.toastDurationMs]);
 
   useEffect(() => {
+    const versionPrefix = `v${APP_PACKAGE_VERSION} · `;
+    const store = useAppStore.getState();
+    if (store.experience.lastSeenVersion !== APP_PACKAGE_VERSION) {
+      store.updateExperience({ lastSeenVersion: APP_PACKAGE_VERSION });
+    }
     void getProcessIntegrityStatus().then((status) => {
       console.info('[integrity]', status);
       if (status.isAboveMedium) {
-        showLauncherNotice(`Yue Launcher 当前仍在 ${status.level} Integrity 运行，高于标准 Medium；Floorp/Firefox/资源管理器拖入可能被 Windows UIPI 阻止。请确认没有强制“以管理员身份运行”，并检查 UAC。`, { durationMs: 9000 });
+        showLauncherNotice(`${versionPrefix}Yue Launcher 当前仍在 ${status.level} Integrity 运行，高于标准 Medium；Floorp/Firefox/资源管理器拖入可能被 Windows UIPI 阻止。请确认没有强制“以管理员身份运行”，并检查 UAC。`, { durationMs: 9000 });
       } else if (!status.isMedium) {
-        showLauncherNotice(`Yue Launcher 当前为 ${status.level} Integrity，不是推荐的标准 Medium；部分文件写入或跨进程交互可能受限。`, { durationMs: 8000 });
+        showLauncherNotice(`${versionPrefix}Yue Launcher 当前为 ${status.level} Integrity，不是推荐的标准 Medium；部分文件写入或跨进程交互可能受限。`, { durationMs: 8000 });
+      } else {
+        showLauncherNotice(`${versionPrefix}Yue Launcher 已启动`, { durationMs: 4000 });
       }
-    }).catch((error) => console.warn('[integrity] status query failed', error));
-  }, []);
-
-  // 版本更新提示：当前构建版本与上次运行记录的版本不一致（含首次运行）时，提示当前版本。
-  // ⚠️ 本 effect 必须排在注册 `launcher-show-notice` 监听器的 effect 之后 ——
-  // showLauncherNotice 是同步派发事件，声明顺序错了就没人接。
-  // 用 getState() 直接读，不把 experience 写进依赖，保证只在启动时检查一次。
-  useEffect(() => {
-    const store = useAppStore.getState();
-    if (store.experience.lastSeenVersion === APP_PACKAGE_VERSION) return;
-    store.updateExperience({ lastSeenVersion: APP_PACKAGE_VERSION });
-    showLauncherNotice(`当前版本是 v${APP_PACKAGE_VERSION}`, { durationMs: 4000 });
+    }).catch((error) => {
+      console.warn('[integrity] status query failed', error);
+      showLauncherNotice(`${versionPrefix}Yue Launcher 已启动`, { durationMs: 4000 });
+    });
   }, []);
 
   useEffect(() => {
@@ -125,14 +132,16 @@ function App() {
   }, []);
 
   const {
-    globalSearchOpen, transferStationActive, imageBrowserActive, settingsOpen, setSettingsOpen,
-    openGlobalSearch, openTransferStation, openImageBrowser, closeGlobalSearch, closeTransferStation,
-    closeImageBrowser, closeTopOverlay, closeFloatingPanelsFromMainClick,
+    globalSearchOpen, transferStationActive, imageBrowserActive, linkDropActive, settingsOpen, setSettingsOpen,
+    openGlobalSearch, openTransferStation, openImageBrowser, openLinkDrop, closeGlobalSearch, closeTransferStation,
+    closeImageBrowser, closeLinkDrop, closeTopOverlay, closeFloatingPanelsFromMainClick,
   } = useOverlayRouter({ pauseAfterClose: pauseEdgeDockAfterOverlayClose });
+
+  const imagePreviewOpen = useImageViewerStore((state) => state.open);
 
   const {
     dragHover, webDragHover, externalDropTargetGroupId, dropPaths, dropImportTarget, clearDropImport,
-  } = useWebsiteDropController({ disabled: transferStationActive || imageBrowserActive });
+  } = useWebsiteDropController({ disabled: transferStationActive || imageBrowserActive || linkDropActive || imagePreviewOpen });
   // v158: 只订阅「外部拖入目标分组」的名字（字符串），不订阅整棵 groups ——
   // 否则改任何项目的颜色 / 名称 / 顺序都会让根组件连同整棵组件树重新渲染。
   const externalDropTargetGroupName = useAppStore((state) => (
@@ -155,7 +164,7 @@ function App() {
     dockAutoHide: behavior.edgeAutoHide,
     ignoreTaskbar: behavior.edgeIgnoreTaskbar ?? false,
     hideDelayMs: behavior.edgeHideDelaySeconds <= 0.05 ? 0 : Math.round(behavior.edgeHideDelaySeconds * 1000),
-    paused: edgeDockPauseActive || edgeDockInteractiveHold || settingsOpen || Boolean(contextMenu) || dropPaths.length > 0 || globalSearchOpen || transferStationActive || imageBrowserActive,
+    paused: edgeDockPauseActive || edgeDockInteractiveHold || settingsOpen || Boolean(contextMenu) || dropPaths.length > 0 || globalSearchOpen || transferStationActive || imageBrowserActive || linkDropActive || imagePreviewOpen,
     stripSize: behavior.edgeStripSize ?? 10,
     edgeTolerance: 24,
     animationMs: behavior.edgeAnimationMs ?? 90,
@@ -169,7 +178,8 @@ function App() {
     edgeVisiblePixels: behavior.edgeVisiblePixels ?? 5,
     ghostFrameFix: behavior.edgeGhostFrameFix ?? true,
     mouseLeaveHideMs: behavior.edgeMouseLeaveHideMs ?? behavior.edgeAnimationMs ?? 90,
-    useMainWindowStrip: behavior.edgeUseMainWindowStrip ?? true
+    useMainWindowStrip: behavior.edgeUseMainWindowStrip ?? true,
+    revealOnExternalDrag: behavior.revealPanelOnExternalDrag !== false
   });
 
   useEffect(() => {
@@ -190,19 +200,30 @@ function App() {
 
   const customFontFamily = display.fontFamily?.trim() || 'var(--font-family)';
   const fontApplyAreas = new Set(display.fontApplyAreas ?? []);
+  // v179: 全局字号缩放。整体放大/缩小时只乘到字号变量上，不动布局尺寸，
+  // 所以滑杆拉到最大也不会把卡片、侧栏、设置面板撑变形。
+  const fontScale = Math.max(0.8, Math.min(1.5, Number(display.fontScale) || 1));
+  const scaleFontPx = (value: number | undefined, fallback: number) => {
+    const base = Number.isFinite(Number(value)) ? Number(value) : fallback;
+    return `${Math.round(base * fontScale * 100) / 100}px`;
+  };
+  const settingsFontSize = Math.max(9, Math.min(20, Number(display.settingsFontSize) || 12));
+  // 设置界面字号：以 12px 为基线，既乘整体缩放，也乘设置界面自己的字号。
+  // 上限 2 倍：1.5 的整体字号 × 20px 的设置字号会把标题撑到 55px，压到 2 倍更稳。
+  const settingsTextScale = Math.min(2, Math.round(fontScale * (settingsFontSize / 12) * 1000) / 1000);
 
   const shellStyle = {
     '--main-font-family': fontApplyAreas.has('main') ? customFontFamily : 'var(--font-family)',
     '--settings-font-family': fontApplyAreas.has('settings') ? customFontFamily : 'var(--font-family)',
     '--menu-font-family': fontApplyAreas.has('menus') ? customFontFamily : 'var(--font-family)',
     '--note-font-family': fontApplyAreas.has('notes') ? customFontFamily : 'var(--font-family)',
-    '--menu-font-size': `${display.menuFontSize}px`,
+    '--menu-font-size': scaleFontPx(display.menuFontSize, 14),
     '--menu-item-height': `${display.menuItemHeight}px`,
     '--menu-min-width': `${display.menuMinWidth}px`,
     '--top-tab-width': `${display.topTabWidth}px`,
     '--top-tab-height': `${display.topTabHeight ?? 32}px`,
     '--top-tab-gap': `${display.topTabGap ?? 8}px`,
-    '--top-tab-font-size': `${display.topTabFontSize ?? 14}px`,
+    '--top-tab-font-size': scaleFontPx(display.topTabFontSize, 14),
     '--top-tab-border-width': `${display.topTabBorderWidth ?? 1}px`,
     '--top-tab-color-strength': `${Math.round((display.topTabColorStrength ?? 0.17) * 100)}%`,
     '--top-tab-hover-color-strength': `${Math.min(70, Math.round((display.topTabColorStrength ?? 0.17) * 100) + 8)}%`,
@@ -214,10 +235,12 @@ function App() {
     '--sidebar-item-height': `${display.sidebarItemHeight}px`,
     '--sidebar-item-gap': `${display.sidebarItemGap}px`,
     '--sidebar-item-lines': `${display.sidebarItemLines ?? 2}`,
-    '--sidebar-font-size': `${display.sidebarFontSize}px`,
+    '--sidebar-font-size': scaleFontPx(display.sidebarFontSize, 14),
     '--sidebar-item-radius': `${display.sidebarItemRadius}px`,
     '--main-ui-scale': String(display.mainUiScale ?? display.uiScale ?? 1),
     '--settings-ui-scale': String(display.settingsUiScale ?? display.uiScale ?? 1),
+    // v179: 设置窗口的文字缩放（设置界面字号 × 整体字号），由 Settings.css 里的 calc() 使用。
+    '--settings-text-scale': String(settingsTextScale),
     '--ui-scale': String(display.mainUiScale ?? display.uiScale ?? 1),
     '--scrollbar-size': `${display.scrollbarSize ?? 12}px`,
     '--scrollbar-radius': `${display.scrollbarRadius ?? 999}px`,
@@ -257,7 +280,7 @@ function App() {
       return;
     }
     if (target.closest('.sidebar')) {
-      setContextMenu({ kind: 'area', x: event.clientX, y: event.clientY });
+      setContextMenu({ kind: 'area', source: 'sidebar', x: event.clientX, y: event.clientY });
       return;
     }
     setContextMenu({ kind: 'area', x: event.clientX, y: event.clientY });
@@ -272,8 +295,8 @@ function App() {
   const openItemContextMenu = useCallback((itemId: string, x: number, y: number) => {
     setContextMenu({ kind: 'item', itemId, x, y });
   }, []);
-  const openAreaContextMenu = useCallback((x: number, y: number) => {
-    setContextMenu({ kind: 'area', x, y });
+  const openAreaContextMenu = useCallback((x: number, y: number, source?: 'sidebar') => {
+    setContextMenu({ kind: 'area', x, y, source });
   }, []);
   // v175: HTML 目录里的页面卡片右键（改名 / 上色 / 恢复尺寸）。
   const openHtmlPageContextMenu = useCallback((directoryId: string, pagePath: string, x: number, y: number) => {
@@ -326,12 +349,13 @@ function App() {
           onOpenGlobalSearch={openGlobalSearch}
           onOpenTransferStation={openTransferStation}
           onOpenImageBrowser={openImageBrowser}
+          onOpenLinkDrop={openLinkDrop}
           externalDropTargetGroupId={externalDropTargetGroupId}
         />
         <div className="main-layout">
           <Sidebar
             onContextMenuDirectory={openDirectoryContextMenu}
-            onContextMenuArea={openAreaContextMenu}
+            onContextMenuArea={(x, y) => openAreaContextMenu(x, y, 'sidebar')}
           />
           <ContentArea
             onContextMenuItem={openItemContextMenu}
@@ -373,8 +397,11 @@ function App() {
         <DeferredGlobalSearch open={globalSearchOpen} onClose={closeGlobalSearch} />
         <DeferredTransferStation open={transferStationActive} onClose={closeTransferStation} />
         <DeferredImageBrowser open={imageBrowserActive} onClose={closeImageBrowser} />
+        <DeferredLinkDrop open={linkDropActive} onClose={closeLinkDrop} />
       </div>
       <DeferredSettingsPanel open={settingsOpen} />
+      {/* v199: 图片放大预览挂在最外层，避免被 .app-main-layer 的 transform 影响 fixed 定位 */}
+      <DeferredImageViewer open={imagePreviewOpen} />
       <UiDialogHost />
       <LinkSourcePicker />
       <RainbowEffects rainbow={rainbow} />

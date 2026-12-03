@@ -219,6 +219,9 @@ export const ConfigProfilesMenu = forwardRef<HTMLDivElement, {
   const exportConfig = useAppStore((state) => state.exportConfig);
   const importConfig = useAppStore((state) => state.importConfig);
   const navigationClipboard = useAppStore((state) => state.navigationClipboard);
+  // V202: 已复制的项目数量 —— 切换配置时不再清空，列表里要让人看见它还留着。
+  const itemClipboardCount = useAppStore((state) => state.itemClipboard.length);
+  const itemClipboardMode = useAppStore((state) => state.itemClipboardMode);
   const pasteGroupFromClipboard = useAppStore((state) => state.pasteGroupFromClipboard);
   const [profiles, setProfiles] = useState<ConfigProfileMeta[]>([]);
   const [activeId, setActiveId] = useState('');
@@ -355,11 +358,15 @@ export const ConfigProfilesMenu = forwardRef<HTMLDivElement, {
       const targetConfig = await getConfigProfileConfig(profile.id);
       if (!targetConfig) throw new Error(`配置“${profile.name}”的数据不存在。`);
 
-      importConfig(targetConfig);
+      // V202: 项目剪贴板跨配置保留 —— 在 A 配置里复制的项目，切到 B 后右键就能粘贴。
+      importConfig(targetConfig, { keepItemClipboard: true });
       flushAppStorePersistence();
       setActiveConfigProfileId(profile.id);
       setActiveId(profile.id);
-      showLauncherNotice(`已切换到配置：${profile.name}`);
+      const keptItems = useAppStore.getState().itemClipboard.length;
+      showLauncherNotice(
+        `已切换到配置：${profile.name}${keptItems ? `（已复制的 ${keptItems} 个项目仍可粘贴）` : ''}`,
+      );
       onClose(false);
     } catch (error) {
       void uiAlert(`切换配置失败：${errorMessage(error)}`);
@@ -381,12 +388,16 @@ export const ConfigProfilesMenu = forwardRef<HTMLDivElement, {
       if (currentId) await saveConfigProfileConfig(currentId, exportConfig());
       const config = cloneConfig();
       const meta = await createConfigProfile(name, config);
-      importConfig(config);
+      // V202: 新建配置也保留项目剪贴板，复制过的项目可以直接粘进空配置里。
+      importConfig(config, { keepItemClipboard: true });
       flushAppStorePersistence();
       setActiveConfigProfileId(meta.id);
       setProfiles((current) => [...current, meta]);
       setActiveId(meta.id);
-      showLauncherNotice(`已创建并切换到配置：${meta.name}`);
+      const keptItems = useAppStore.getState().itemClipboard.length;
+      showLauncherNotice(
+        `已创建并切换到配置：${meta.name}${keptItems ? `（已复制的 ${keptItems} 个项目可粘贴）` : ''}`,
+      );
       onClose(false);
     } catch (error) {
       void uiAlert(`创建配置失败：${errorMessage(error)}`);
@@ -611,11 +622,23 @@ export const ConfigProfilesMenu = forwardRef<HTMLDivElement, {
         </div>
       </div>
 
-      {copiedGroup && (
-        <div className="config-profiles-clipboard" title={`已复制父目录：${copiedGroup.name}`}>
+      {(copiedGroup || itemClipboardCount > 0) && (
+        <div
+          className="config-profiles-clipboard"
+          title={copiedGroup ? `已复制父目录：${copiedGroup.name}` : `已复制 ${itemClipboardCount} 个项目`}
+        >
           <ClipboardPaste size={12} />
-          <span>剪贴板：父目录「{copiedGroup.name}」</span>
-          <small>可直接点配置行“粘贴”，无需先切换配置</small>
+          <span>
+            {copiedGroup ? `剪贴板：父目录「${copiedGroup.name}」` : '剪贴板'}
+            {itemClipboardCount > 0 ? `${copiedGroup ? ' · ' : '：'}${itemClipboardCount} 个项目` : ''}
+          </span>
+          <small>
+            {copiedGroup
+              ? '可直接点配置行“粘贴”，无需先切换配置'
+              : itemClipboardMode === 'cut'
+                ? '剪切的项目跨配置会按复制粘贴，原配置里的项目保持不动'
+                : '切换配置后仍可粘贴：在目标子目录右键 → 粘贴项目'}
+          </small>
         </div>
       )}
 

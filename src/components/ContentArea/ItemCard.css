@@ -8,6 +8,13 @@
   justify-content: center;
   cursor: pointer;
   padding: 8px 6px;
+  /* v266: 滚动区外的卡片跳过绘制与子树布局。
+     卡片墙一次渲染整个目录（几十上百个 .item-card，每张含图标/文字/徽章），
+     可视区外那些以前也要参与绘制。content-visibility:auto 让浏览器在卡片进入
+     视口附近前只保留占位盒；contain-intrinsic-size 用卡片自身的两个尺寸变量
+     占位，所以滚动条长度和布局位置不会跳。 */
+  content-visibility: auto;
+  contain-intrinsic-size: auto var(--item-card-width, 98px) auto var(--item-card-min-height, 102px);
 }
 
 .item-card:hover {
@@ -254,6 +261,7 @@
   width: auto;
   height: auto;
   margin: 0;
+  overflow: hidden;
   color: var(--muted);
 }
 
@@ -274,6 +282,20 @@
 /* 放大后图片会溢出卡片，靠 .image-card 的 overflow: hidden 裁掉多出来的部分。 */
 .item-card.image-card .item-image-photo.image-card-zoomed {
   will-change: transform;
+}
+
+/*
+ * v229: 框选缩略图。
+ *
+ * 位置和尺寸全由内联 px 决定（layoutImageCrop 按「框选那块刚好铺满」算好），
+ * 这里只把它绝对定位，并且绝不能再叠加 scale —— 两套 transform 一起用会算错裁切范围。
+ */
+.item-card.image-card .item-image-photo.image-card-cropped {
+  position: absolute;
+  max-width: none;
+  max-height: none;
+  transform: none;
+  border-radius: 0;
 }
 
 /* v198: 缩放时的百分比提示，1.1 秒后自己消失。 */
@@ -369,7 +391,8 @@
   overflow: hidden;
   /* 普通卡片有 min-height，文本框的高度完全由 textBox 说了算。 */
   min-height: 0;
-  cursor: pointer;
+  /* v216：单击 = 复制正文，光标直接说明这件事；双击才进编辑（那时换成 text 光标）。 */
+  cursor: copy;
 }
 
 /* 上过色的文本框仍然走彩色框那套填充和描边。 */
@@ -409,12 +432,43 @@
   outline: none;
 }
 
-/* 内容被清空时给一句提示，免得桌面上留一块看不见的空白卡片。 */
-.item-card.text-card .text-card-body:empty::before {
-  content: '双击编辑文本';
-  color: color-mix(in srgb, var(--text) 42%, transparent);
-  pointer-events: none;
+.text-box-dialog-editor {
+  min-height: 180px;
+  max-height: 45vh;
+  overflow: auto;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel-2);
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  outline-color: var(--accent);
+  line-height: 1.5;
 }
+
+:is(.text-card-body, .text-box-dialog-editor) :is(ul, ol) {
+  padding-left: 1.6em;
+  margin: 0.5em 0;
+  white-space: normal;
+}
+
+:is(.text-card-body, .text-box-dialog-editor) ul { list-style-type: disc; }
+:is(.text-card-body, .text-box-dialog-editor) ol { list-style-type: decimal; }
+:is(.text-card-body, .text-box-dialog-editor) li { white-space: pre-wrap; }
+:is(.text-card-body, .text-box-dialog-editor) :is(p, blockquote, pre) { margin: 0.5em 0; }
+:is(.text-card-body, .text-box-dialog-editor) a { color: var(--accent); text-decoration: underline; }
+:is(.text-card-body, .text-box-dialog-editor) table { border-collapse: collapse; }
+:is(.text-card-body, .text-box-dialog-editor) :is(th, td) { border: 1px solid var(--border); padding: 3px 6px; }
+:is(.text-card-body, .text-box-dialog-editor) :is(h1, h2, h3, h4, h5, h6) { font-weight: bold; margin: 0.5em 0; }
+:is(.text-card-body, .text-box-dialog-editor) h1 { font-size: 2em; }
+:is(.text-card-body, .text-box-dialog-editor) h2 { font-size: 1.5em; }
+:is(.text-card-body, .text-box-dialog-editor) h3 { font-size: 1.17em; }
+:is(.text-card-body, .text-box-dialog-editor) h4 { font-size: 1em; }
+:is(.text-card-body, .text-box-dialog-editor) h5 { font-size: 0.83em; }
+:is(.text-card-body, .text-box-dialog-editor) h6 { font-size: 0.67em; }
+
+/* v245：空文本框不再画「双击编辑文本」占位提示，卡片内部保持完全空白。 */
 
 .item-card.text-card .text-card-body::-webkit-scrollbar {
   width: 6px;

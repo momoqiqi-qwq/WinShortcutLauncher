@@ -62,26 +62,28 @@ const GROUP_LABELS: Record<GroupContextMenuItemId, { label: string; hint: string
   linkDetach: { label: '解除链接', hint: '仅链接父目录显示；断开链接，已同步过来的子目录与项目保留。' },
 };
 
+// v246：空白处菜单按位置分成两套，hint 前缀直接标出这一条属于哪一侧。
 const AREA_LABELS: Record<AreaContextMenuItemId, { label: string; hint: string }> = {
-  paste: { label: '粘贴项目', hint: '把内部项目剪贴板内容粘贴到当前子目录。' },
-  createDirectory: { label: '新建子目录', hint: '在当前父目录中创建普通、全部、便签或开始菜单子目录。' },
-  addFile: { label: '添加文件', hint: '选择一个或多个文件。' },
-  addFolder: { label: '添加文件夹', hint: '选择文件夹并添加快捷项目。' },
-  addImage: { label: '添加图片', hint: '选几张图片，卡片直接显示图片本身；拖卡片边框或四角可以改大小。' },
-  addExe: { label: '添加EXE', hint: '用光标拾取：把光标移到目标程序窗口上点一下，直接添加它的 exe。' },
-  addUrl: { label: '添加网址', hint: '打开添加网站窗口。' },
-  addSystem: { label: '添加系统功能', hint: '添加 Windows 系统工具。' },
-  iconSize: { label: '当前子目录图标大小', hint: '只调整当前子目录。' },
-  viewMode: { label: '当前子目录查看方式', hint: '只调整当前子目录。' },
-  sortMode: { label: '当前子目录排序方式', hint: '只调整当前子目录。' },
-  directoryColumns: { label: '当前父目录子目录列数', hint: '设置左侧子目录列表在当前父目录下显示几列。' },
-  sidebarFullNames: { label: '完整子目录名称', hint: '开启后左侧子目录名称完整换行显示，不再按行数省略。' },
-  globalIconSize: { label: '统一图标大小', hint: '调整所有子目录的默认图标大小。' },
-  globalViewMode: { label: '统一查看方式', hint: '调整所有子目录的默认查看方式。' },
-  globalSortMode: { label: '统一排序方式', hint: '调整所有子目录的默认排序方式。' },
-  refreshIcons: { label: '刷新本页图标', hint: '只补齐当前页没有图标的项目。' },
-  linkDirectory: { label: '链接子目录', hint: '新建一个链接子目录，内容从别的子目录（可跨配置）实时镜像过来。' },
-  linkGroup: { label: '链接父目录', hint: '新建一个链接父目录，整个父目录（可跨配置）实时镜像过来。' },
+  paste: { label: '粘贴项目', hint: '内容区 · 把内部项目剪贴板内容粘贴到当前子目录。' },
+  createDirectory: { label: '新建子目录', hint: '侧栏 · 在当前父目录中创建普通、全部、便签、开始菜单、映射文件夹或 HTML 子目录。' },
+  addFile: { label: '添加文件', hint: '内容区 · 选择一个或多个文件。' },
+  addFolder: { label: '添加文件夹', hint: '内容区 · 选择文件夹并添加快捷项目。' },
+  addImage: { label: '添加图片', hint: '内容区 · 选几张图片，卡片直接显示图片本身；拖卡片边框或四角可以改大小。' },
+  addText: { label: '添加文本框', hint: '内容区 · 在当前子目录放一块文本卡片：单击复制正文、双击直接改字，拖卡片边框或四角可以改大小。' },
+  addExe: { label: '添加EXE', hint: '内容区 · 用光标拾取：把光标移到目标程序窗口上点一下，直接添加它的 exe。' },
+  addUrl: { label: '添加网址', hint: '内容区 · 打开添加网站窗口。' },
+  addSystem: { label: '添加系统功能', hint: '内容区 · 添加 Windows 系统工具。' },
+  iconSize: { label: '当前子目录图标大小', hint: '内容区 · 只调整当前子目录。' },
+  viewMode: { label: '当前子目录查看方式', hint: '内容区 · 只调整当前子目录。' },
+  sortMode: { label: '当前子目录排序方式', hint: '内容区 · 只调整当前子目录。' },
+  directoryColumns: { label: '当前父目录子目录列数', hint: '侧栏 · 设置左侧子目录列表在当前父目录下显示几列。' },
+  sidebarFullNames: { label: '完整子目录名称', hint: '侧栏 · 开启后左侧子目录名称完整换行显示，不再按行数省略。' },
+  globalIconSize: { label: '统一图标大小', hint: '内容区 · 调整所有子目录的默认图标大小。' },
+  globalViewMode: { label: '统一查看方式', hint: '内容区 · 调整所有子目录的默认查看方式。' },
+  globalSortMode: { label: '统一排序方式', hint: '内容区 · 调整所有子目录的默认排序方式。' },
+  refreshIcons: { label: '刷新本页图标', hint: '内容区 · 只补齐当前页没有图标的项目。' },
+  linkDirectory: { label: '链接子目录', hint: '侧栏 · 在新建子目录的子菜单里；把别的子目录（可跨配置）链接进来，内容实时镜像。' },
+  linkGroup: { label: '链接父目录', hint: '内容区 · 新建一个链接父目录，整个父目录（含子目录与项目，可跨配置）实时镜像过来。' },
 };
 
 const CATEGORY_META: Record<MenuCategory, { label: string; hint: string; icon: typeof Folder }> = {
@@ -97,7 +99,7 @@ const CATEGORY_META: Record<MenuCategory, { label: string; hint: string; icon: t
   },
   area: {
     label: '空白处',
-    hint: '控制主内容区和侧栏空白处的右键菜单，不再与子目录右键共用。',
+    hint: '分两套：侧栏空白处只给目录结构类，内容区空白处只给项目与视图类；每条下面标了它属于哪一侧。',
     icon: MousePointer2,
   },
 };

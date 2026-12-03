@@ -9,13 +9,19 @@ const loadSettingsPanel = () => import('./Settings/SettingsPanel');
 const loadGlobalSearch = () => import('./GlobalSearch/GlobalSearch');
 const loadTransferStation = () => import('./TransferStation/TransferStation');
 const loadImageBrowser = () => import('./ImageBrowser/ImageBrowser');
+const loadImageViewer = () => import('./ImageViewer/ImageViewer');
 const loadDropImportDialog = () => import('./DropImportDialog/DropImportDialog');
+const loadLinkDrop = () => import('./LinkDrop/LinkDrop');
 
 const SettingsPanel = lazy(() => loadSettingsPanel().then((m) => ({ default: m.SettingsPanel })));
 const GlobalSearch = lazy(() => loadGlobalSearch().then((m) => ({ default: m.GlobalSearch })));
 const TransferStation = lazy(() => loadTransferStation().then((m) => ({ default: m.TransferStation })));
 const ImageBrowser = lazy(() => loadImageBrowser().then((m) => ({ default: m.ImageBrowser })));
+// v199: 图片放大预览 —— 双击图片卡片才用得上，没必要进首屏包。
+const ImageViewer = lazy(() => loadImageViewer().then((m) => ({ default: m.ImageViewer })));
 const DropImportDialog = lazy(() => loadDropImportDialog().then((m) => ({ default: m.DropImportDialog })));
+// v260: Link Drop 收件箱 —— 只有从浏览器扩展收到链接时才用得上。
+const LinkDrop = lazy(() => loadLinkDrop().then((m) => ({ default: m.LinkDrop })));
 
 /** 空闲时把所有按需面板的代码预先拉下来。失败无所谓，真正打开时会再加载一次。 */
 export function preloadDeferredPanels() {
@@ -24,7 +30,9 @@ export function preloadDeferredPanels() {
     loadGlobalSearch(),
     loadTransferStation(),
     loadImageBrowser(),
+    loadImageViewer(),
     loadDropImportDialog(),
+    loadLinkDrop(),
   ]).catch(() => undefined);
 }
 
@@ -92,8 +100,28 @@ export function DeferredImageBrowser(props: OverlayProps) {
   );
 }
 
-/** 拖入导入对话框本来就是有路径时才渲染，这里只负责按需加载。 */
-export function DeferredDropImportDialog(props: ComponentProps<typeof DropImportDialog>) {
+export function DeferredLinkDrop(props: OverlayProps) {
+  const mounted = useMountedOnce(props.open);
+  if (!mounted) return null;
+  return (
+    <Suspense fallback={null}>
+      <LinkDrop {...props} />
+    </Suspense>
+  );
+}
+
+/** 图片放大预览：自己从 store 读要显示哪张，这里只负责「第一次打开后一直挂载」。 */
+export function DeferredImageViewer({ open }: { open: boolean }) {
+  const mounted = useMountedOnce(open);
+  if (!mounted) return null;
+  return (
+    <Suspense fallback={null}>
+      <ImageViewer />
+    </Suspense>
+  );
+}
+
+/** 拖入导入对话框本来就是有路径时才渲染，这里只负责按需加载。 */export function DeferredDropImportDialog(props: ComponentProps<typeof DropImportDialog>) {
   return (
     <Suspense fallback={null}>
       <DropImportDialog {...props} />

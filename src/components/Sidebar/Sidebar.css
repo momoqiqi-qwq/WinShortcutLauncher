@@ -133,6 +133,19 @@
   font-weight: 700;
 }
 
+/* v253: Shift 连选 / Ctrl 追加选 —— 非当前项的第二档高亮，比 active 弱一档。 */
+.side-tab.multi-selected:not(.active) {
+  background: color-mix(in srgb, var(--directory-accent, var(--accent)) 26%, var(--panel-2));
+  border-color: color-mix(in srgb, var(--directory-accent, var(--accent)) 55%, var(--border));
+  color: var(--text);
+}
+
+/* v253: 头部「已选 N」。 */
+.sidebar-selected-count {
+  margin-left: 6px;
+  color: var(--accent);
+}
+
 /* v147: 子目录彩色框 —— 与父目录标签同一套「描边 + 半透明填充」画法。 */
 .side-tab.has-custom-color {
   border-width: var(--color-frame-border-width, 1px);
@@ -157,19 +170,6 @@
   color: var(--directory-accent, var(--accent));
 }
 
-/* 上了色的镜像子目录，左侧强调条一起换成自定义颜色，避免两套颜色打架。 */
-.side-tab.has-custom-color.side-tab-startMenu::before {
-  background: var(--directory-accent, var(--accent));
-}
-
-.side-tab.has-custom-color.side-tab-mapped::before {
-  background: repeating-linear-gradient(
-    to bottom,
-    var(--directory-accent, var(--accent)) 0 3px,
-    transparent 3px 6px
-  );
-}
-
 /* 方形框：只改已上色子目录的圆角，没上色的仍跟随“子目录圆角”设置。 */
 .color-frame-shape-square .side-tab.has-custom-color {
   border-radius: 6px;
@@ -191,74 +191,28 @@
   color: inherit;
 }
 
-.side-tab-all::before,
-.side-tab-notes::before {
-  margin-right: 6px;
-  font-size: 12px;
-}
-
-.side-tab-all::before {
-  content: "全部";
-  color: var(--accent);
-  font-weight: 800;
-}
-
-.side-tab-notes::before {
-  content: "便签";
-  color: var(--accent);
-  font-weight: 800;
-}
-
-/* 开始菜单子目录：直连系统开始菜单文件夹，用左侧强调条区分，不占用名称宽度。 */
-.side-tab-startMenu {
-  position: relative;
-  background: color-mix(in srgb, var(--panel-2), var(--accent) 6%);
-}
-
-.side-tab-startMenu::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: 5px;
-  bottom: 5px;
-  width: 3px;
-  border-radius: 0 3px 3px 0;
-  background: var(--accent);
-  opacity: 0.9;
-}
-
-.side-tab-startMenu.active::before {
-  opacity: 1;
-}
-
-/* 映射文件夹子目录：同样是镜像，用另一种颜色的强调条与开始菜单区分开。 */
-.side-tab-mapped {
-  position: relative;
-  background: color-mix(in srgb, var(--panel-2), var(--text) 5%);
-}
-
-.side-tab-mapped::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: 5px;
-  bottom: 5px;
-  width: 3px;
-  border-radius: 0 3px 3px 0;
-  background: repeating-linear-gradient(
-    to bottom,
-    var(--accent) 0 3px,
-    transparent 3px 6px
-  );
-  opacity: 0.75;
-}
-
-.side-tab-mapped.active::before {
-  opacity: 1;
+/* v176: 类型小字紧跟名称右上角，数量仍独立靠右。 */
+.side-tab-name {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
 }
 
 .side-tab-label {
-  flex: 1;
+  flex: 0 1 auto;
+}
+
+.side-tab-kind {
+  flex: none;
+  align-self: flex-start;
+  margin: 1px 0 0 3px;
+  color: var(--directory-accent, var(--kind-color, var(--accent)));
+  font-size: 9px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  pointer-events: none;
 }
 
 .side-tab-count {
@@ -284,104 +238,6 @@
   color: var(--accent);
 }
 
-/* ---------- v174: 特殊子目录（HTML / 链接）的区分边框 ----------
-   目标：一眼看出「这不是普通子目录」，但又不能盖掉用户自己上的颜色。
-   做法：形式由侧栏容器上的 kind-style-* 决定（设置里可切换/关闭），
-   颜色走 --kind-accent —— 用户给这个子目录上过色就用用户的色，否则用类型色。 */
-
+/* 类型色仅用于名称旁的小字，不改变子目录的边框和自定义颜色。 */
 .side-tab-html { --kind-color: #e0862c; }
 .side-tab-link { --kind-color: #8b5cf6; }
-
-.side-tab-html,
-.side-tab-link {
-  position: relative;
-  --kind-accent: var(--directory-accent, var(--kind-color));
-}
-
-/* 形式一：整圈描边 —— HTML 实线、链接虚线，普通子目录没有边框。 */
-.sidebar-tabs.kind-style-outline .side-tab-html,
-.sidebar-tabs.kind-style-outline .side-tab-link {
-  border-color: color-mix(in srgb, var(--kind-accent) 55%, var(--border));
-  background: color-mix(in srgb, var(--panel-2), var(--kind-accent) 7%);
-}
-
-.sidebar-tabs.kind-style-outline .side-tab-link {
-  border-style: dashed;
-}
-
-.sidebar-tabs.kind-style-outline .side-tab-html.active,
-.sidebar-tabs.kind-style-outline .side-tab-link.active {
-  border-color: var(--kind-accent);
-  background: color-mix(in srgb, var(--panel-2), var(--kind-accent) 15%);
-  color: color-mix(in srgb, var(--kind-accent) 78%, var(--text));
-}
-
-/* 形式二：右侧小角标 —— 边框更淡，靠 HTML / LINK 两个字认。 */
-.sidebar-tabs.kind-style-ribbon .side-tab-html,
-.sidebar-tabs.kind-style-ribbon .side-tab-link {
-  border-color: color-mix(in srgb, var(--kind-accent) 38%, var(--border));
-  padding-right: 46px;
-}
-
-.sidebar-tabs.kind-style-ribbon .side-tab-html::after,
-.sidebar-tabs.kind-style-ribbon .side-tab-link::after {
-  position: absolute;
-  right: 5px;
-  top: 50%;
-  transform: translateY(-50%);
-  padding: 1px 5px;
-  border-radius: 999px;
-  font-size: 9px;
-  font-weight: 800;
-  line-height: 1.6;
-  letter-spacing: 0.02em;
-  color: #fff;
-  background: var(--kind-accent);
-  pointer-events: none;
-}
-
-.sidebar-tabs.kind-style-ribbon .side-tab-html::after { content: "HTML"; }
-.sidebar-tabs.kind-style-ribbon .side-tab-link::after { content: "LINK"; }
-
-.sidebar-tabs.kind-style-ribbon .side-tab-html.active,
-.sidebar-tabs.kind-style-ribbon .side-tab-link.active {
-  border-color: color-mix(in srgb, var(--kind-accent) 62%, var(--border));
-  background: color-mix(in srgb, var(--panel-2), var(--kind-accent) 12%);
-  color: color-mix(in srgb, var(--kind-accent) 72%, var(--text));
-}
-
-/* 形式三：左侧强调条 —— 和开始菜单 / 映射文件夹同一套语言，HTML 实线、链接虚线。 */
-.sidebar-tabs.kind-style-bar .side-tab-html,
-.sidebar-tabs.kind-style-bar .side-tab-link {
-  background: color-mix(in srgb, var(--panel-2), var(--kind-accent) 6%);
-  padding-left: 15px;
-}
-
-.sidebar-tabs.kind-style-bar .side-tab-html::before,
-.sidebar-tabs.kind-style-bar .side-tab-link::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: 5px;
-  bottom: 5px;
-  width: 3px;
-  border-radius: 0 3px 3px 0;
-}
-
-.sidebar-tabs.kind-style-bar .side-tab-html::before {
-  background: var(--kind-accent);
-}
-
-.sidebar-tabs.kind-style-bar .side-tab-link::before {
-  background: repeating-linear-gradient(
-    to bottom,
-    var(--kind-accent) 0 3px,
-    transparent 3px 6px
-  );
-}
-
-.sidebar-tabs.kind-style-bar .side-tab-html.active,
-.sidebar-tabs.kind-style-bar .side-tab-link.active {
-  background: color-mix(in srgb, var(--panel-2), var(--kind-accent) 13%);
-  color: color-mix(in srgb, var(--kind-accent) 72%, var(--text));
-}
