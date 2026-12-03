@@ -8,6 +8,9 @@ import { useAppStore } from '../../stores/appStore';
 import { chooseIconResolveCommand, getCachedIcon, isDirectImageSource, resolveIconDataUrl, type IconResolveCommand } from '../../lib/iconCache';
 import { allowImagePreview, clampImageCardSize, layoutImageCrop, resolveImageCardSize, resolveImageCardZoom, resolveImageCrop, stepImageCardZoom } from '../../lib/imageCard';
 import { clampTextBoxSize, resolveTextBox, textBoxDisplayName } from '../../lib/textBox';
+// v272: 文件夹框卡片 —— type 为 folder 时把卡片展开成一个列出子项的框，边框可拖拽改大小。
+import { clampFolderFrameSize, listFolderFrameEntries, resolveFolderFrame } from '../../lib/folderFrame';
+import type { MappedEntry } from '../../lib/mappedFolder';
 // v228: 演示模式 —— 文本框正文只显示前 3 位（仅遮罩渲染，不动真实内容）。
 import { maskPresentationText } from '../../lib/presentationMode';
 import type { IconResolveMode, TransferStationSettings } from '../../utils/v16Types';
@@ -18,7 +21,7 @@ import { getItemCopyPayload, getItemInteractionHint, resolveItemClickAction, typ
 import { writeTextToClipboard } from '../../lib/clipboardText';
 import { getSystemDoubleClickTimeMs, primeSystemDoubleClickTime } from '../../lib/doubleClickTiming';
 import { showLauncherNotice } from '../../lib/notify';
-import { launchShortcutItem } from '../../lib/launchShortcut';
+import { launchHtmlPage, launchShortcutItem } from '../../lib/launchShortcut';
 // v199: 双击图片卡片 → 启动器内放大预览（可缩放、可框选复制图中文字）。
 import { openImagePreview, updateImagePreviewEntries } from '../../stores/imageViewerStore';
 import { collectDirectoryPreviews, previewableItemsOfDirectory, toPreviewSrc } from '../../lib/imagePreview';
@@ -114,13 +117,16 @@ function ItemCardComponent({ item, selected, display, behavior, transferStation,
   // v193: 文本框卡片 —— type 为 text 时正文就是一段文字，同样能拖边改大小、双击改字。
   const textBox = resolveTextBox(item);
   const isTextBox = textBox !== null;
+  // v272: 文件夹框卡片 —— type 为 folder 且带 folderFrame 字段，卡片就变成一张列出目录内容的框。
+  const folderFrame = resolveFolderFrame(item);
+  const isFolderFrame = folderFrame !== null;
   const updateItem = useAppStore((state) => state.updateItem);
   const [imageSrc, setImageSrc] = useState<string | null>(null);
   // 拖拽过程中的临时尺寸（图片和文本框共用，松手才落盘）。
   const [liveCardSize, setLiveCardSize] = useState<ImageCardSize | null>(null);
   const liveCardSizeRef = useRef<ImageCardSize | null>(null);
   const [cardResize, setCardResize] = useState<{
-    kind: 'image' | 'text';
+    kind: 'image' | 'text' | 'folder';
     dir: ImageHandleDir;
     startX: number;
     startY: number;
@@ -129,6 +135,9 @@ function ItemCardComponent({ item, selected, display, behavior, transferStation,
   } | null>(null);
   const textBoxRef = useRef(textBox);
   textBoxRef.current = textBox;
+  // 松手落盘时要拿到最新的 folderFrame（mode 可能刚被右键改过）。
+  const folderFrameRef = useRef(folderFrame);
+  folderFrameRef.current = folderFrame;
   const [textEditing, setTextEditing] = useState(false);
   const textEditorRef = useRef<HTMLDivElement | null>(null);
   const textBeforeEditRef = useRef<RichTextValue>({ text: '' });
@@ -205,8 +214,8 @@ function ItemCardComponent({ item, selected, display, behavior, transferStation,
 
   useEffect(() => {
     const { rawIcon, command } = iconTarget;
-    if (isImageCard || isTextBox) {
-      // 图片卡片显示图片本身、文本框直接显示文字，都不需要再额外取一次系统图标。
+    if (isImageCard || isTextBox || isFolderFrame) {
+      // 图片卡片显示图片本身、文本框显示文字、文件夹框显示目录内容，都不需要再额外取一次系统图标。
       setResolvedIcon(undefined);
       return;
     }
@@ -242,7 +251,7 @@ function ItemCardComponent({ item, selected, display, behavior, transferStation,
     return () => {
       cancelled = true;
     };
-  }, [iconTarget, iconVisible, isImageCard, isTextBox]);
+  }, [iconTarget, iconVisible, isImageCard, isTextBox, isFolderFrame]);
 
   // v188: 图片本体走 asset 协议（convertFileSrc）直接给 <img>，不套 base64，
   // 大图也不会吃内存。读之前必须先把这张图加进协议作用域，否则是空图。
@@ -273,11 +282,40 @@ function ItemCardComponent({ item, selected, display, behavior, transferStation,
     };
   }, [isImageCard, item.path]);
 
-  // 落盘之后（item.imageSize / item.textBox 变了）就丢掉拖拽过程中的临时尺寸，改用真实值。
+  // 落盘之后（item.imageSize / item.textBox / item.folderFrame 变了）就丢掉拖拽过程中的临时尺寸，改用真实值。
   useEffect(() => {
     liveCardSizeRef.current = null;
     setLiveCardSize(null);
-  }, [item.imageSize?.width, item.imageSize?.height, item.textBox?.width, item.textBox?.height]);
+  }, [
+    item.imageSize?.width,
+    item.imageSize?.height,
+    item.textBox?.width,
+    item.textBox?.height,
+    item.folderFrame?.width,
+    item.folderFrame?.height
+  ]);
+
+  // v272: 文件夹框 —— 每次展开、每次切换「子文件夹 / 全部文件」都重新读一遍目录，
+  // 这样在资源管理器里新建的文件夹不用重启启动器就能看到。
+  const [folderEntries, setFolderEntries] = useState<MappedEntry[] | null>(null);
+  useEffect(() => {
+    if (!isFolderFrame || !folderFrame) {
+      setFolderEntries(null);
+      return;
+    }
+    let cancelled = false;
+    setFolderEntries(null);
+    listFolderFrameEntries(item.path, folderFrame.mode)
+      .then((entries) => {
+        if (!cancelled) setFolderEntries(entries);
+      })
+      .catch(() => {
+        if (!cancelled) setFolderEntries([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isFolderFrame, item.path, folderFrame?.mode]);
 
   // v198: 图片缩放 —— 手势只改框里的图片，卡片的宽高（imageSize）一点不动。
   const savedImageZoom = isImageCard ? resolveImageCardZoom(item) : 1;
@@ -319,7 +357,9 @@ function ItemCardComponent({ item, selected, display, behavior, transferStation,
       if (cardResize.dir.includes('n')) height = cardResize.startHeight - dy;
       const next = resizeKind === 'text'
         ? clampTextBoxSize({ width, height })
-        : clampImageCardSize({ width, height });
+        : resizeKind === 'folder'
+          ? clampFolderFrameSize({ width, height })
+          : clampImageCardSize({ width, height });
       liveCardSizeRef.current = next;
       setLiveCardSize(next);
     }
@@ -333,6 +373,13 @@ function ItemCardComponent({ item, selected, display, behavior, transferStation,
         const current = textBoxRef.current;
         if (current) {
           updateItem(item.id, { textBox: { ...current, width: size.width, height: size.height } });
+        }
+        return;
+      }
+      if (kind === 'folder') {
+        const current = folderFrameRef.current;
+        if (current) {
+          updateItem(item.id, { folderFrame: { ...current, width: size.width, height: size.height } });
         }
         return;
       }
@@ -398,10 +445,11 @@ function ItemCardComponent({ item, selected, display, behavior, transferStation,
 
   const stationDropProps = transferStation?.dragToShortcutFolders === false ? {} : transferStationFolderDropProps(item);
 
-  // v188/v193: 图片卡片和文本框都用自己记住的宽高（拖拽过程中先用临时值，松手才落盘）。
+  // v188/v193/v272: 图片卡片、文本框、文件夹框都用自己记住的宽高（拖拽过程中先用临时值，松手才落盘）。
   const effectiveImageSize = isImageCard ? (liveCardSize ?? imageSize) : null;
   const effectiveTextBoxSize = isTextBox ? (liveCardSize ?? textBox) : null;
-  const effectiveCardSize = effectiveImageSize ?? effectiveTextBoxSize;
+  const effectiveFolderFrameSize = isFolderFrame ? (liveCardSize ?? folderFrame) : null;
+  const effectiveCardSize = effectiveImageSize ?? effectiveTextBoxSize ?? effectiveFolderFrameSize;
   // v198: 图片本体的缩放（框不动，只放大/缩小框里的那张图）。
   const effectiveImageZoom = isImageCard ? (liveImageZoom ?? savedImageZoom) : 1;
 
@@ -474,13 +522,24 @@ function ItemCardComponent({ item, selected, display, behavior, transferStation,
     if (!base) return;
     liveCardSizeRef.current = base;
     setCardResize({
-      kind: isTextBox ? 'text' : 'image',
+      kind: isTextBox ? 'text' : isFolderFrame ? 'folder' : 'image',
       dir,
       startX: event.clientX,
       startY: event.clientY,
       startWidth: base.width,
       startHeight: base.height
     });
+  }
+
+  // v272: 点文件夹框里的子项 —— 走 launchHtmlPage（底层同样是 launch_item，只是不记启动次数、不弹提示），
+  // 因为框里的子项不是内容区里登记过的 ShortcutItem，没有自己的启动配置。
+  async function openFolderEntry(entry: MappedEntry) {
+    try {
+      await launchHtmlPage(entry.path);
+    } catch (error) {
+      console.error(error);
+      void uiAlert(`打开失败：${String(error)}`);
+    }
   }
 
   useEffect(() => {
@@ -823,11 +882,12 @@ function ItemCardComponent({ item, selected, display, behavior, transferStation,
     <div
       ref={setCardNodeRef}
       style={style}
-      className={`item-card ${selected ? 'selected' : ''} ${isDragging ? 'dragging' : ''} ${item.pinned ? 'pinned' : ''} ${multiSelectMode ? 'multi-select-item' : ''} ${display.showFullItemName ? 'full-item-name' : ''} ${frameColor ? 'has-custom-color' : ''} ${isImageCard ? 'image-card' : ''} ${cardResize ? 'image-card-resizing' : ''} ${isTextBox ? 'text-card' : ''} ${textEditing ? 'text-card-editing' : ''} ${cardResize?.kind === 'text' ? 'text-card-resizing' : ''}`}
+      className={`item-card ${selected ? 'selected' : ''} ${isDragging ? 'dragging' : ''} ${item.pinned ? 'pinned' : ''} ${multiSelectMode ? 'multi-select-item' : ''} ${display.showFullItemName ? 'full-item-name' : ''} ${frameColor ? 'has-custom-color' : ''} ${isImageCard ? 'image-card' : ''} ${cardResize ? 'image-card-resizing' : ''} ${isTextBox ? 'text-card' : ''} ${textEditing ? 'text-card-editing' : ''} ${cardResize?.kind === 'text' ? 'text-card-resizing' : ''} ${isFolderFrame ? 'folder-card' : ''} ${cardResize?.kind === 'folder' ? 'folder-card-resizing' : ''}`}
       title={[
         cardTooltip,
         interactionHint,
-        isImageCard ? '拖拽卡片边框或四角可以调整卡片大小；Ctrl + 滚轮（或双指捏合）只缩放框里的图片，框不动' : ''
+        isImageCard ? '拖拽卡片边框或四角可以调整卡片大小；Ctrl + 滚轮（或双指捏合）只缩放框里的图片，框不动' : '',
+        isFolderFrame ? '拖拽卡片边框或四角可以调整卡片大小；框里列的是这个文件夹的内容，点一下就打开' : ''
       ].filter(Boolean).join('\n')}
       data-item-id={item.id}
       aria-selected={selected}
@@ -943,10 +1003,43 @@ function ItemCardComponent({ item, selected, display, behavior, transferStation,
               {resolvedIcon ? <img src={resolvedIcon} alt="" draggable={false} loading="lazy" decoding="async" /> : <FallbackIcon type={item.type} size={fallbackIconSize} />}
             </div>
           )}
+          {isFolderFrame && folderFrame ? (
+            <div className="folder-frame-body">
+              {folderEntries === null ? (
+                <div className="folder-frame-hint">正在读取…</div>
+              ) : folderEntries.length === 0 ? (
+                <div className="folder-frame-hint">{folderFrame.mode === 'folders' ? '没有子文件夹' : '这个文件夹是空的'}</div>
+              ) : (
+                folderEntries.map((entry) => (
+                  <button
+                    key={entry.path}
+                    type="button"
+                    className="folder-frame-item"
+                    title={entry.path}
+                    onPointerDown={(event) => event.stopPropagation()}
+                    onClick={(event) => {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      void openFolderEntry(entry);
+                    }}
+                    onDoubleClick={(event) => {
+                      event.preventDefault();
+                      event.stopPropagation();
+                    }}
+                  >
+                    <span className="folder-frame-item-icon">
+                      {entry.isDir ? <Folder size={13} /> : <FileIcon size={13} />}
+                    </span>
+                    <span className="folder-frame-item-name">{entry.name}</span>
+                  </button>
+                ))
+              )}
+            </div>
+          ) : null}
           <div className="item-label">{item.name}</div>
         </div>
       )}
-      {(isImageCard || isTextBox) && IMAGE_HANDLE_DIRS.map((dir) => (
+      {(isImageCard || isTextBox || isFolderFrame) && IMAGE_HANDLE_DIRS.map((dir) => (
         <span
           key={dir}
           className={`image-card-handle image-drag-${dir}`}
