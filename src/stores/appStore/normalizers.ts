@@ -21,6 +21,7 @@ import { makeId } from '../../lib/id';
 import { byOrder, reindex } from '../../lib/sort';
 import { clampCardSize, normalizeHtmlOrder } from '../../lib/htmlFolder';
 import { clampImageCardSize, clampImageCardZoom, clampImageCropRect } from '../../lib/imageCard';
+import { clampFolderFrameSize } from '../../lib/folderFrame';
 import { normalizeQuickerOcr } from '../../lib/quickerOcr';
 import { normalizeTextBoxCard, defaultTextBoxCard, textBoxDisplayName, LEGACY_TEXT_BOX_PLACEHOLDER } from '../../lib/textBox';
 import {
@@ -391,6 +392,11 @@ export function normalizeShortcutItem(value: unknown, fallbackOrder = 0, usedIds
   const imageZoom = imageSize && rawImageZoom > 1 ? clampImageCardZoom(rawImageZoom) : undefined;
   // v229: 缩略图框选 —— 只有真的图片卡片才认；坏值丢掉，回到整张图。
   const imageCrop = imageSize ? clampImageCropRect(raw.imageCrop) ?? undefined : undefined;
+  // v272: 文件夹框 —— 只有真的文件夹项目才认；尺寸坏掉就走默认值，别把卡片撑成 0。
+  const rawFolderFrame = asRecord(raw.folderFrame);
+  const folderFrame = inferShortcutType(raw.type, path) === 'folder' && Object.keys(rawFolderFrame).length
+    ? clampFolderFrameSize(rawFolderFrame)
+    : undefined;
   // v193: 文本框 —— type 为 text，或者带了 textBox 字段，都按文本框处理。
   const rawTextBox = asRecord(raw.textBox);
   const isTextItem = raw.type === 'text' || typeof rawTextBox.text === 'string';
@@ -429,6 +435,7 @@ export function normalizeShortcutItem(value: unknown, fallbackOrder = 0, usedIds
     ...(imageZoom ? { imageZoom } : {}),
     ...(imageCrop ? { imageCrop } : {}),
     ...(textBox ? { textBox } : {}),
+    ...(folderFrame ? { folderFrame } : {}),
   };
 }
 

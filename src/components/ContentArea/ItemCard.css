@@ -490,3 +490,125 @@
 .item-card.text-card:not(.dragging):active.text-card-resizing {
   transform: none;
 }
+
+/* v272：文件夹框卡片 —— 把文件夹里的内容直接摊在卡片上。
+   结构是「标题条 + 可滚动列表」：标题条就是原来的 .item-label（用 order: -1 提到最上面），
+   下面的列表由 .folder-frame-body 滚动。宽高和图片卡片、文本框一样由拖拽边框改写。 */
+.item-card.folder-card {
+  padding: 0;
+  overflow: hidden;
+  min-height: 0;
+  gap: 0;
+}
+
+.item-card.folder-card .item-edit-name {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+  padding: 0;
+  margin: 0;
+}
+
+/* 标题条固定在顶部，不随列表滚动，也不受 item-label 原来的底部省略样式影响。 */
+.item-card.folder-card .item-label {
+  order: -1;
+  flex: 0 0 auto;
+  margin: 0;
+  padding: 5px 8px;
+  text-align: center;
+  -webkit-line-clamp: 1;
+  line-clamp: 1;
+  max-width: none;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+  background: color-mix(in srgb, var(--panel-2) 88%, transparent);
+  font-weight: 600;
+}
+
+/* 列表本体：整块占满剩余高度，纵向滚动。 */
+.folder-frame-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 4px 4px 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.folder-frame-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  padding: 3px 6px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: calc(var(--label-font-size, 12) * 1px - 1px);
+  text-align: left;
+  cursor: pointer;
+  transition: background 120ms ease;
+}
+
+.folder-frame-item:hover {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+}
+
+.folder-frame-item:active {
+  background: color-mix(in srgb, var(--accent) 26%, transparent);
+}
+
+.folder-frame-item-icon {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: color-mix(in srgb, var(--accent) 78%, var(--text));
+}
+
+.folder-frame-item-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.folder-frame-hint {
+  padding: 10px 8px;
+  color: color-mix(in srgb, var(--text) 55%, transparent);
+  font-size: calc(var(--label-font-size, 12) * 1px - 1px);
+  text-align: center;
+}
+
+.item-card.folder-card .folder-frame-body::-webkit-scrollbar {
+  width: 6px;
+}
+
+.item-card.folder-card .folder-frame-body::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--accent) 40%, transparent);
+  border-radius: 999px;
+}
+
+/* hover 时原来的「图标抬一下」对文件夹框没意义（会带动整块列表），直接关掉。 */
+.item-card.folder-card:hover .item-edit-name {
+  transform: none;
+}
+
+.item-card.folder-card:hover .image-card-handle {
+  background: color-mix(in srgb, var(--accent) 40%, transparent);
+}
+
+/* 拖拽改大小时不要触发卡片的 :active 下沉，否则整块列表会跟着抖。 */
+.item-card.folder-card.folder-card-resizing,
+.item-card.folder-card:not(.dragging):active.folder-card-resizing {
+  transform: none;
+}
+

@@ -3,7 +3,7 @@ import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
 import { ChevronRight, ClipboardCopy, ClipboardPaste, Copy, CopyPlus, FolderOpen, Image as ImageIcon, ImagePlus, ImageOff, Maximize, Palette, Pencil, Pin, PinOff, RefreshCw, RotateCcw, Scissors, Shield, Sparkles, Trash2, CheckSquare, Type } from 'lucide-react';
 import { useMemo, useState, useEffect, useRef, type FormEvent } from 'react';
-import type { BrowserRouteOverride, ContextMenuState, ItemClickAction, ShortcutItem, ShortcutType } from '../../types';
+import type { BrowserRouteOverride, ContextMenuState, FolderFrameMode, ItemClickAction, ShortcutItem, ShortcutType } from '../../types';
 import { useAppStore } from '../../stores/appStore';
 import { byOrder } from '../../lib/sort';
 import { launchShortcutItem } from '../../lib/launchShortcut';
@@ -20,6 +20,7 @@ import { isStartMenuItemId } from '../../lib/startMenu';
 import { isMappedItemId } from '../../lib/mappedFolder';
 import { clampTextBoxFontSize, defaultTextBoxCard, textBoxDisplayName, type TextBoxAlign } from '../../lib/textBox';
 import { canBecomeImageCard, iconCardPatch, imageCardPatch, resolveImageCardZoom, resolveImageCrop } from '../../lib/imageCard';
+import { canBecomeFolderFrame, folderFrameModeLabel, folderFrameModePatch, folderFrameOffPatch, folderFramePatch, resolveFolderFrame } from '../../lib/folderFrame';
 import { collectDirectoryPreviews, previewableItemsOfDirectory, toPreviewSrc } from '../../lib/imagePreview';
 import { openImagePreview, updateImagePreviewEntries } from '../../stores/imageViewerStore';
 import { listen } from '@tauri-apps/api/event';
@@ -398,6 +399,10 @@ export function ItemContextMenu({ menu, onClose }: ItemContextMenuProps) {
   // v270: 图片文件 → 图片卡片。开始菜单 / 映射文件夹里的条目配置里没地方存 imageSize，
   // 加了也是白加，所以这两类不出现这个按钮。
   const canConvertToImageCard = !isStartMenuItem && !isMappedItem && canBecomeImageCard(currentItem);
+  // v272: 文件夹框 —— 有 folderFrame 字段的文件夹项目，卡片里直接列出这个文件夹的内容。
+  const folderFrame = resolveFolderFrame(currentItem);
+  const isFolderFrame = folderFrame !== null;
+  const canConvertToFolderFrame = !isStartMenuItem && !isMappedItem && canBecomeFolderFrame(currentItem);
 
   function copyActionItemsToDirectory(directoryId: string) {
     const count = copyItemsToDirectory(actionItemIds, directoryId);
@@ -519,6 +524,30 @@ export function ItemContextMenu({ menu, onClose }: ItemContextMenuProps) {
   /** v270: 图片卡片还原成普通的「图标 + 名字」卡片（缩放 / 框选一起清掉，不留脏数据）。 */
   function revertToIconCard() {
     updateItem(currentItem.id, iconCardPatch());
+    showLauncherNotice(`已把「${currentItem.name}」还原成图标卡片`);
+    onClose();
+  }
+
+  /**
+   * v272: 把文件夹项目变成文件夹框 —— 卡片不再只画一个文件夹图标，而是把文件夹里的内容直接摊在卡片上。
+   * 默认只列子文件夹（大多数人的用法是拿它当「进入下一层」的入口）；想连文件一起列，用菜单里那一项切过去。
+   */
+  function convertToFolderFrame() {
+    updateItem(currentItem.id, folderFramePatch('folders'));
+    showLauncherNotice(`已把「${currentItem.name}」变成文件夹框：框里列出子文件夹，拖边框或四角改大小`);
+    onClose();
+  }
+
+  /** v272: 切换文件夹框里列什么 —— 只有子文件夹 / 连文件一起列。尺寸不动。 */
+  function switchFolderFrameMode(mode: FolderFrameMode) {
+    updateItem(currentItem.id, folderFrameModePatch(currentItem.folderFrame, mode));
+    showLauncherNotice(`「${currentItem.name}」的文件夹框改成：${folderFrameModeLabel(mode)}`);
+    onClose();
+  }
+
+  /** v272: 文件夹框还原成普通的「图标 + 名字」卡片（尺寸字段一起清掉，不留脏数据）。 */
+  function revertFolderFrame() {
+    updateItem(currentItem.id, folderFrameOffPatch());
     showLauncherNotice(`已把「${currentItem.name}」还原成图标卡片`);
     onClose();
   }
@@ -732,6 +761,38 @@ export function ItemContextMenu({ menu, onClose }: ItemContextMenuProps) {
                 title="回到「图标 + 名字」的普通卡片；图片缩放和框选出来的缩略图会一起清掉"
                 onMouseEnter={() => setOpenSubmenu(null)}
                 onClick={revertToIconCard}
+              >
+                <span>还原成图标卡片</span><ImageOff size={14} />
+              </div>
+            )}
+            {canConvertToFolderFrame && (
+              <div
+                className="menu-item"
+                title="卡片不再只画一个文件夹图标，而是把文件夹里的子文件夹直接列在框里，点一下就打开；拖边框或四角可改大小。只对文件夹项目出现"
+                onMouseEnter={() => setOpenSubmenu(null)}
+                onClick={convertToFolderFrame}
+              >
+                <span>变成文件夹框</span><FolderOpen size={14} />
+              </div>
+            )}
+            {isFolderFrame && (
+              <div
+                className="menu-item"
+                title={folderFrame?.mode === 'folders'
+                  ? '框里现在只列子文件夹；切过去之后文件和子文件夹一起列'
+                  : '框里现在文件和子文件夹一起列；切回之后只列子文件夹'}
+                onMouseEnter={() => setOpenSubmenu(null)}
+                onClick={() => switchFolderFrameMode(folderFrame?.mode === 'folders' ? 'all' : 'folders')}
+              >
+                <span>框里改为{folderFrame?.mode === 'folders' ? '显示全部文件' : '只显示子文件夹'}</span><FolderOpen size={14} />
+              </div>
+            )}
+            {isFolderFrame && (
+              <div
+                className="menu-item"
+                title="回到「图标 + 名字」的普通卡片；框里列东西用的尺寸设置会一起清掉"
+                onMouseEnter={() => setOpenSubmenu(null)}
+                onClick={revertFolderFrame}
               >
                 <span>还原成图标卡片</span><ImageOff size={14} />
               </div>
