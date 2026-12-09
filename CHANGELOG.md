@@ -4,7 +4,15 @@
 
 ---
 
-## V284（最新）— 拖动弹出多加一道「拖过界面一半」：指针越过中线再靠近，面板才滑出来
+## V285（最新）— 图片卡片能换图、能改名：右键菜单多了「更换图片…」「重命名图片」
+
+- `src/components/ContextMenu/ItemContextMenu.tsx` 新增 `changeImagePath()`：`open({ multiple: false, directory: false, title: '更换图片', defaultPath, filters: [{ name: '图片', extensions: IMAGE_CARD_EXTENSIONS }] })` 选一张图，`defaultPath` 取当前图片所在目录（`Math.max(currentPath.lastIndexOf('\\'), currentPath.lastIndexOf('/'))` 截出来）；选中后先 `await allowImagePreview(nextPath)` 放行 asset 协议，再 `updateItem(currentItem.id, { path: nextPath, imageCrop: undefined, imageZoom: undefined })`。卡片尺寸、名称、位置一点不动；框选和缩放跟着清掉，因为旧裁剪对新图没有意义。
+- 新增 `renameImageCard()`：`uiPrompt('图片名称', currentItem.name, '重命名图片卡片')` → `updateItem(currentItem.id, { name })`。只改启动器里显示的文字，**不重命名磁盘上的真实图片文件**（与 `DirectoryContextMenu` 的「只改显示名称」同一口径）。
+- 两个菜单项都只在 `isImageCard` 时渲染，位置在「放大预览 / 提取文字」之后、「打开」之前；`title` 写明后果（卡片尺寸名称不动 / 不碰真实文件名），图标复用现成的 `ImagePlus` / `Pencil`。
+- import 行补 `IMAGE_CARD_EXTENSIONS`、`allowImagePreview`（`src/lib/imageCard.ts` 的 `:17` 与 `:151`）。
+- 四处版本号同步到 0.1.285。
+
+## V284 — 拖动弹出多加一道「拖过界面一半」：指针越过中线再靠近，面板才滑出来
 
 - 贴边隐藏面板的「拖动提前显示」原来只看距离——指针离隐藏位置 220 px 以内就弹；现在多一道条件：指针必须先越过屏幕中线、进到贴着隐藏边的那半边，再满足 220 px 接近判定，两道都过才弹。
 - 中线按垂直于隐藏边的那根轴量：面板藏在左/右边看 x，藏在上/下边看 y；隐藏边自己那根轴上没有「一半」可言，不参与判断。

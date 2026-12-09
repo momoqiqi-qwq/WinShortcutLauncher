@@ -19,7 +19,7 @@ import { writeTextToClipboard } from '../../lib/clipboardText';
 import { isStartMenuItemId } from '../../lib/startMenu';
 import { isMappedItemId } from '../../lib/mappedFolder';
 import { clampTextBoxFontSize, defaultTextBoxCard, textBoxDisplayName, type TextBoxAlign } from '../../lib/textBox';
-import { canBecomeImageCard, iconCardPatch, imageCardPatch, resolveImageCardZoom, resolveImageCrop } from '../../lib/imageCard';
+import { IMAGE_CARD_EXTENSIONS, allowImagePreview, canBecomeImageCard, iconCardPatch, imageCardPatch, resolveImageCardZoom, resolveImageCrop } from '../../lib/imageCard';
 import { canBecomeFolderFrame, folderFrameModeLabel, folderFrameModePatch, folderFrameOffPatch, folderFramePatch, resolveFolderFrame } from '../../lib/folderFrame';
 import { collectDirectoryPreviews, previewableItemsOfDirectory, toPreviewSrc } from '../../lib/imagePreview';
 import { openImagePreview, updateImagePreviewEntries } from '../../stores/imageViewerStore';
@@ -559,6 +559,44 @@ export function ItemContextMenu({ menu, onClose }: ItemContextMenuProps) {
     onClose();
   }
 
+  /** v285: 换一张图片 —— 只改卡片指向的图片路径，尺寸、名称、位置都不动。 */
+  async function changeImagePath() {
+    const currentPath = currentItem.path;
+    const slash = Math.max(currentPath.lastIndexOf('\\'), currentPath.lastIndexOf('/'));
+    const picked = await open({
+      multiple: false,
+      directory: false,
+      title: '更换图片',
+      defaultPath: slash > 0 ? currentPath.slice(0, slash) : undefined,
+      filters: [{ name: '图片', extensions: IMAGE_CARD_EXTENSIONS }]
+    });
+    if (!picked || Array.isArray(picked)) return;
+    const nextPath = picked.trim();
+    if (!nextPath || nextPath === currentPath) {
+      onClose();
+      return;
+    }
+    // 新路径要重新放行 asset 协议，否则卡片上的照片会显示不出来。
+    await allowImagePreview(nextPath).catch(() => undefined);
+    updateItem(currentItem.id, { path: nextPath, imageCrop: undefined, imageZoom: undefined });
+    showLauncherNotice(`「${currentItem.name}」的图片已更换`);
+    onClose();
+  }
+
+  /** v285: 改图片卡片的显示名称 —— 只改启动器里显示的文字，不动磁盘上的真实文件名。 */
+  async function renameImageCard() {
+    const next = await uiPrompt('图片名称', currentItem.name, '重命名图片卡片');
+    if (next === null) return;
+    const name = next.trim();
+    if (!name || name === currentItem.name) {
+      onClose();
+      return;
+    }
+    onClose();
+    updateItem(currentItem.id, { name });
+    showLauncherNotice(`已重命名为：${name}`);
+  }
+
   // v153: 切换全局“显示完整名称”（项目卡片名称不再按最大显示行数截断）。
   function toggleFullItemName() {
     const next = !(globalDisplay.showFullItemName === true);
@@ -737,6 +775,26 @@ export function ItemContextMenu({ menu, onClose }: ItemContextMenuProps) {
               <div className="menu-item" onMouseEnter={() => setOpenSubmenu(null)} onClick={() => void openImagePreviewAction()}>
                 <span>放大预览 / 提取文字</span><Maximize size={14} />
               </div>
+            )}
+            {isImageCard && (
+              <>
+                <div
+                  className="menu-item"
+                  title="换一张图片填进这张卡片：卡片大小、名称、位置都不变；框选和缩放会跟着清掉"
+                  onMouseEnter={() => setOpenSubmenu(null)}
+                  onClick={() => void changeImagePath()}
+                >
+                  <span>更换图片…</span><ImagePlus size={14} />
+                </div>
+                <div
+                  className="menu-item"
+                  title="只改启动器里显示的名字，不重命名磁盘上的图片文件"
+                  onMouseEnter={() => setOpenSubmenu(null)}
+                  onClick={() => void renameImageCard()}
+                >
+                  <span>重命名图片</span><Pencil size={14} />
+                </div>
+              </>
             )}
             <div className="menu-item" onClick={() => { launchShortcutItem(currentItem, false).catch((error) => uiAlert(`启动失败：${String(error)}`)); onClose(); }}>打开</div>
             <div className="menu-item" onClick={() => { launchShortcutItem(currentItem, true).catch((error) => uiAlert(`启动失败：${String(error)}`)); onClose(); }}>
