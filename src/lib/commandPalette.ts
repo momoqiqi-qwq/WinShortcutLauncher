@@ -44,6 +44,37 @@ export interface PaletteEntry {
   profileColor?: string;
 }
 
+/**
+ * V275: 结果行上的「复制」按钮取哪段文本 —— 项目取路径（文本框项目取正文），
+ * 便签取正文，父目录 / 子目录没有可复制的路径，退回名字。
+ */
+export function getPaletteEntryCopyText(entry: PaletteEntry): string {
+  if (!entry) return '';
+  if (entry.kind === 'item' && entry.item) {
+    if (entry.item.type === 'text') {
+      const text = String(entry.item.textBox?.text ?? '').trim();
+      return text || entry.title;
+    }
+    const path = typeof entry.item.path === 'string' ? entry.item.path.trim() : '';
+    return path || entry.title;
+  }
+  if (entry.kind === 'note') {
+    const text = String(entry.searchText ?? entry.detail ?? '').trim();
+    return text || entry.title;
+  }
+  return entry.title;
+}
+
+/** V275: 只有项目、父目录、子目录、便签在「配置 / 父目录 / 子目录」里真的有位置。 */
+export function canLocatePaletteEntry(entry: PaletteEntry): boolean {
+  return entry.kind === 'item' || entry.kind === 'group' || entry.kind === 'directory' || entry.kind === 'note';
+}
+
+/** V275: 有可复制内容的结果才显示复制按钮（与可转跳同一批）。 */
+export function canCopyPaletteEntry(entry: PaletteEntry): boolean {
+  return canLocatePaletteEntry(entry);
+}
+
 export const normalizePaletteText = normalizeSearchText;
 export const toPinyinInitials = toSharedPinyinInitials;
 

@@ -305,6 +305,95 @@
   font-weight: 800;
 }
 
+/* V275: 结果行上的「复制 / 转跳」小按钮 —— 平时低调，悬停或键盘聚焦时浮出来。 */
+.global-search-row-action {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  color: var(--muted);
+  background: transparent;
+  cursor: pointer;
+  transition: color .15s ease, background .15s ease, border-color .15s ease;
+}
+.global-search-row-action:hover:not(:disabled),
+.global-search-row-action:focus-visible {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent), transparent 62%);
+  background: color-mix(in srgb, var(--accent), transparent 86%);
+}
+.global-search-row-action:active:not(:disabled) { transform: scale(.94); }
+.global-search-row-action:disabled { opacity: .4; cursor: default; }
+.global-search-row-action.is-done {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent), transparent 45%);
+  background: color-mix(in srgb, var(--accent), transparent 80%);
+}
+
+/* V276: 宫格视图 —— 结果铺成多行多列的格子，图标在上、名字在下，操作按钮收到名字下面。
+   规则写在文件末尾，才能盖掉窄屏那段两列布局。 */
+.global-search-results.is-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(146px, 1fr));
+  align-content: start;
+  gap: 8px;
+}
+.global-search-results.is-grid .global-search-row {
+  grid-template-columns: minmax(0, 1fr);
+  grid-auto-flow: row;
+  justify-items: center;
+  align-content: start;
+  min-height: 0;
+  height: 100%;
+  padding: 14px 10px 10px;
+  gap: 9px;
+  text-align: center;
+}
+.global-search-results.is-grid .global-search-row + .global-search-row { margin-top: 0; }
+.global-search-results.is-grid .global-search-icon-holder,
+.global-search-results.is-grid .global-search-kind-icon { transform: scale(1.18); }
+.global-search-results.is-grid .global-search-main { width: 100%; }
+.global-search-results.is-grid .global-search-title-row {
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 5px;
+}
+.global-search-results.is-grid .global-search-title {
+  flex: 1 1 100%;
+  white-space: normal;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  line-height: 1.35;
+}
+.global-search-results.is-grid .global-search-group {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+  overflow: hidden;
+  white-space: normal;
+  font-size: 11px;
+}
+.global-search-results.is-grid .global-search-path { display: none; }
+.global-search-results.is-grid .global-search-actions {
+  grid-column: 1 / -1;
+  justify-content: center;
+  gap: 5px;
+  width: 100%;
+}
+.global-search-results.is-grid .global-search-actions button.primary {
+  min-width: 0;
+  height: 26px;
+  padding: 0 10px;
+  font-size: 11px;
+}
+.global-search-results.is-grid .global-search-action-switch { transform: scale(.86); }
+.global-search-results.is-grid .global-search-empty { grid-column: 1 / -1; }
+
 .global-search-empty {
   min-height: 240px;
   display: grid;

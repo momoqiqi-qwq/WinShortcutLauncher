@@ -1,13 +1,13 @@
 [package]
 name = "shortcut-launcher"
-version = "0.1.274"
+version = "0.1.283"
 description = "Windows desktop shortcut launcher built with Tauri 2, React and TypeScript"
 authors = ["Ava Wright"]
 edition = "2021"
 
 [lib]
 name = "shortcut_launcher_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

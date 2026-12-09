@@ -84,7 +84,48 @@ let snapshot: LinkDropSnapshot = EMPTY;
 const listeners = new Set<() => void>();
 let started = false;
 
+// v281: Rust 每次都整份发过来，但内容常常一个字都没变（客户端数重算、重复 refresh）。
+// 逐字段比一遍，真变了才唤醒订阅者 —— 否则一次事件就让顶栏、面板、落地钩子各白渲染一轮。
+function sameItems(a: LinkDropItem[], b: LinkDropItem[]) {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const x = a[i];
+    const y = b[i];
+    if (x === y) continue;
+    if (
+      x.id !== y.id ||
+      x.url !== y.url ||
+      x.title !== y.title ||
+      x.favicon !== y.favicon ||
+      x.read !== y.read ||
+      x.receivedAt !== y.receivedAt ||
+      x.landedAt !== y.landedAt ||
+      x.sourceLabel !== y.sourceLabel ||
+      x.target?.directoryId !== y.target?.directoryId
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function sameSnapshot(a: LinkDropSnapshot, b: LinkDropSnapshot) {
+  return (
+    a.running === b.running &&
+    a.port === b.port &&
+    a.clients === b.clients &&
+    a.unread === b.unread &&
+    a.storePath === b.storePath &&
+    a.connectedAt === b.connectedAt &&
+    a.targetProfiles === b.targetProfiles &&
+    a.lastError === b.lastError &&
+    sameItems(a.items, b.items)
+  );
+}
+
 function publish(next: LinkDropSnapshot) {
+  if (sameSnapshot(snapshot, next)) return;
   snapshot = next;
   listeners.forEach((listener) => listener());
 }
@@ -112,6 +153,16 @@ async function ensureStarted() {
 
 export function useLinkDrop(): LinkDropSnapshot {
   return useSyncExternalStore(subscribe, () => snapshot, () => snapshot);
+}
+
+/** v281: 只关心未读数的地方（顶栏那个小红点）用它 —— 返回数字，值没变时 React 直接跳过渲染。 */
+export function useLinkDropUnread(): number {
+  return useSyncExternalStore(subscribe, () => snapshot.unread, () => snapshot.unread);
+}
+
+/** v281: 只订阅条目列表本身。 */
+export function useLinkDropItems(): LinkDropItem[] {
+  return useSyncExternalStore(subscribe, () => snapshot.items, () => snapshot.items);
 }
 
 export function getLinkDropSnapshot() {

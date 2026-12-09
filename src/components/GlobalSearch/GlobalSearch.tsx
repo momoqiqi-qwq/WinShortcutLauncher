@@ -7,7 +7,8 @@ import type { SettingsTabId, ShortcutItem } from '../../types';
 import { GlobalSearchModal } from './GlobalSearchModal';
 import { uiAlert, uiConfirm } from '../../lib/uiDialog';
 import { launchShortcutItem } from '../../lib/launchShortcut';
-import { buildPaletteEntries, type PaletteEntry } from '../../lib/commandPalette';
+import { buildPaletteEntries, getPaletteEntryCopyText, type PaletteEntry } from '../../lib/commandPalette';
+import { writeTextToClipboard } from '../../lib/clipboardText';
 import { buildProfilePaletteEntries, type ProfilePaletteSource } from '../../lib/profilePalette';
 import {
   getActiveConfigProfileId,
@@ -62,6 +63,8 @@ function GlobalSearchContent({ open, onClose, closing }: GlobalSearchProps) {
   if (!initialScope.current) initialScope.current = readGlobalSearchScopeFilters();
   const [allProfiles, setAllProfiles] = useState(initialScope.current.allProfiles);
   const [searchNotesOnly, setSearchNotesOnly] = useState(initialScope.current.notesOnly);
+  // V276: 结果视图（列表 / 宫格）同样记住上次的选择。
+  const [resultView, setResultView] = useState(initialScope.current.resultView);
   const profileLoadingRef = useRef(false);
   const profileLoadedRef = useRef(false);
   const [profileSources, setProfileSources] = useState<ProfilePaletteSource[]>([]);
@@ -106,6 +109,13 @@ function GlobalSearchContent({ open, onClose, closing }: GlobalSearchProps) {
     const sources = loaded.filter((source) => source.config);
     profileCacheRef.current = { at: Date.now(), activeId, sources, total: metas.length };
     return { sources, activeId, total: metas.length };
+  }
+
+  /** V276: 结果视图同样「界面 + 存储」一起改。 */
+  function toggleResultView() {
+    const next = resultView === 'grid' ? 'list' : 'grid';
+    setResultView(next);
+    writeGlobalSearchScopeFilters({ resultView: next });
   }
 
   /** V234: 开关状态永远「界面 + 存储」一起改，避免重启后跟看到的对不上。 */
@@ -236,6 +246,36 @@ function GlobalSearchContent({ open, onClose, closing }: GlobalSearchProps) {
     onClose();
   }
 
+  /**
+   * V275: 结果行的「复制」按钮 —— 项目复制路径（文本框项目复制正文）、便签复制正文、
+   * 父目录 / 子目录复制名字。复制完不关面板，可以连着复制好几条。
+   */
+  async function copyEntry(entry: PaletteEntry) {
+    const text = getPaletteEntryCopyText(entry);
+    if (!text) { showLauncherNotice('这条结果没有可复制的内容'); return; }
+    try {
+      await writeTextToClipboard(text);
+      showLauncherNotice(`已复制：${text.length > 60 ? `${text.slice(0, 60)}…` : text}`);
+    } catch (error) {
+      await uiAlert(`复制失败：${errorMessage(error)}`);
+    }
+  }
+
+  /**
+   * V275: 结果行的「转跳」按钮 —— 不管 Enter 动作设置成「打开」还是「定位」，
+   * 这里一律切到对应配置再落到父目录 / 子目录（跨配置条目会先切配置）。
+   */
+  async function locateEntry(entry: PaletteEntry) {
+    try {
+      await ensureProfileActive(entry);
+      locate(entry.groupId, entry.directoryId, entry.item?.id);
+      recordCommandUsage(entry.usageKey);
+      onClose();
+    } catch (error) {
+      await uiAlert(`转跳失败：${errorMessage(error)}`);
+    }
+  }
+
   async function executeEntry(entry: PaletteEntry, alternate = false) {
     try {
       if (entry.kind === 'item' && entry.item) {
@@ -296,7 +336,11 @@ function GlobalSearchContent({ open, onClose, closing }: GlobalSearchProps) {
       onClose={onClose}
       onExecute={executeEntry}
       onNavigate={navigateEntry}
+      onCopyEntry={copyEntry}
+      onLocateEntry={locateEntry}
       getActionSwitchState={(entry) => entry.id === 'command:toggle-pin' ? behavior.alwaysOnTop : false}
+      resultView={resultView}
+      onToggleResultView={toggleResultView}
       allProfiles={allProfiles}
       allProfilesLoading={profileLoading}
       allProfilesError={profileError}
