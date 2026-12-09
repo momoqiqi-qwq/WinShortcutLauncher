@@ -29,7 +29,7 @@
 
 ---
 
-# Yue launcher v0.1.283
+# Yue launcher v0.1.284
 
 Yue launcher 是基于 Tauri 2、React 18、TypeScript 和 Vite 的 Windows 快捷启动器。
 

@@ -4,7 +4,16 @@
 
 ---
 
-## V283（最新）— 把图片拖进窗口直接变图片卡片：PNG/JPG 不再弹「添加快捷项目」对话框
+## V284（最新）— 拖动弹出多加一道「拖过界面一半」：指针越过中线再靠近，面板才滑出来
+
+- 贴边隐藏面板的「拖动提前显示」原来只看距离——指针离隐藏位置 220 px 以内就弹；现在多一道条件：指针必须先越过屏幕中线、进到贴着隐藏边的那半边，再满足 220 px 接近判定，两道都过才弹。
+- 中线按垂直于隐藏边的那根轴量：面板藏在左/右边看 x，藏在上/下边看 y；隐藏边自己那根轴上没有「一半」可言，不参与判断。
+- 新增 `crossed_midline(edge, rect, x, y)`（`src-tauri/src/edge_dock_native.rs`），复用现成的 `Edge` 与 `SimpleRect`，不引入新结构。
+- 其余四道判定（左键按住并移动过 12 px、拖动源窗口几何没变、指针已离开源窗口、离面板 220 px 以内）与「松手后自动收起」逻辑原样保留；关掉「拖动文件或网页时提前显示面板」时行为完全不变。
+- 设置页那段说明文案同步改写，讲清「先拖过界面一半才算走近」。
+- 四处版本号同步到 0.1.284。
+
+## V283 — 把图片拖进窗口直接变图片卡片：PNG/JPG 不再弹「添加快捷项目」对话框
 
 - `src/hooks/useWebsiteDropController.ts` 的 `handleDropPaths`（:409）在便签 / HTML / 镜像三个特例分支之后、网址与普通文件进 `DropImportDialog` 之前插入图片分流：`const imagePaths = imageTarget ? paths.filter((path) => isImageFilePath(path.trim())) : []`，命中就用 `createFastShortcutItemsFromPaths(imagePaths).map((item) => ({ ...item, ...imageCardPatch() }))` 建项目并 `useAppStore.getState().addItems(imageTarget.groupId, imageTarget.directoryId, imageItems)`，随后异步 `hydrateShortcutItemsFromPaths(...)` 补真实文件名与图标。
 - 改前 PNG/JPG 被当普通文件 push 进 `filePaths`，弹「添加快捷项目」对话框，还得手动右键「转为图片卡片」；现在落手即生成 240×180 缩略图卡片（`imageCardPatch()` 见 `src/lib/imageCard.ts:101`，`imageSize` 取 `defaultImageCardSize()`）。

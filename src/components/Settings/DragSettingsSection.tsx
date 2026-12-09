@@ -18,7 +18,7 @@ export function DragSettingsSection() {
         <input type="checkbox" checked={behavior.revealPanelOnExternalDrag !== false} onChange={(event) => updateBehavior({ revealPanelOnExternalDrag: event.target.checked })} />
         拖动文件或网页时提前显示面板
       </label>
-      <p className="settings-hint">默认开启。面板贴在屏幕边缘自动隐藏（只剩几像素的触发条）后，只要按住左键拖着一个网页、链接或文件靠近屏幕边缘，面板就会先整块滑出来，不用等指针压到触发条上，松手正好落进网格。拖动窗口、在浏览器页面里拖图片换标签这类动作不会触发。关掉后只在指针压到触发条时按原来的贴边规则弹出。</p>
+      <p className="settings-hint">默认开启。面板贴在屏幕边缘自动隐藏（只剩几像素的触发条）后，按住左键拖着一个网页、链接或文件，先把指针拖过界面中线、走到靠隐藏边那一半，再靠近屏幕边缘（离触发条 220 像素以内），面板才会整块滑出来，不用等指针压到触发条上，松手正好落进网格。只靠近、没越过中线不弹。拖动窗口、在浏览器页面里拖图片换标签这类动作不会触发。关掉后只在指针压到触发条时按原来的贴边规则弹出。</p>
       <SliderRow label="项目长按进入拖动" min={80} max={1200} step={10} value={behavior.itemDragLongPressMs ?? 220} unit=" ms" onChange={(value) => updateBehavior({ itemDragLongPressMs: value })} />
       <SliderRow label="拖动前允许抖动" min={2} max={28} step={1} value={behavior.itemDragTolerance ?? 10} unit=" px" onChange={(value) => updateBehavior({ itemDragTolerance: value })} />
       <div className="settings-subtitle settings-subtitle-spaced">拖动外观</div>
