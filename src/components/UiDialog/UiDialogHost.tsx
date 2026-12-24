@@ -114,6 +114,7 @@ export function UiDialogHost() {
     function handleKeyDown(event: KeyboardEvent) {
       if (event.key === 'Escape') {
         event.preventDefault();
+        event.stopPropagation();
         const resolver = current.resolve;
         activeDialogIdRef.current = null;
         setDialog(null);
@@ -291,7 +292,7 @@ export function UiDialogHost() {
           {activeDialog.type !== 'alert' && (
             <button type="button" className="ghost" onClick={() => finish(null)}>{activeDialog.cancelText ?? '取消'}</button>
           )}
-          <button type="submit">{activeDialog.confirmText ?? '确定'}</button>
+          <button type="submit" autoFocus={activeDialog.type === 'confirm' && activeDialog.confirmText !== '确定'}>{activeDialog.confirmText ?? '确定'}</button>
         </div>
       </form>
     </div>

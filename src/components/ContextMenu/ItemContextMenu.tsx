@@ -1,12 +1,14 @@
 import { COLOR_PRESETS } from '../../lib/colorPresets';
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
-import { ChevronRight, ClipboardCopy, ClipboardPaste, Copy, CopyPlus, FolderOpen, Image as ImageIcon, ImagePlus, ImageOff, Maximize, Palette, Pencil, Pin, PinOff, RefreshCw, RotateCcw, Scissors, Shield, Sparkles, Trash2, CheckSquare, Type } from 'lucide-react';
+import { ChevronRight, ClipboardCopy, ClipboardPaste, Copy, CopyPlus, FolderOpen, FolderSearch, Image as ImageIcon, ImagePlus, ImageOff, Maximize, Palette, Pencil, Pin, PinOff, RefreshCw, RotateCcw, Save, Scissors, Shield, Sparkles, Trash2, CheckSquare, Type } from 'lucide-react';
 import { useMemo, useState, useEffect, useRef, type FormEvent } from 'react';
 import type { BrowserRouteOverride, ContextMenuState, FolderFrameMode, ItemClickAction, ShortcutItem, ShortcutType } from '../../types';
 import { useAppStore } from '../../stores/appStore';
 import { byOrder } from '../../lib/sort';
 import { launchShortcutItem } from '../../lib/launchShortcut';
+import { canRelocate, ensureShortcutTarget, relocateShortcut, saveImageCardCopy } from '../../lib/shortcutRecovery';
+import { isMirroredItemId } from '../../lib/directoryLinks';
 import { TextDisplaySubmenu } from './TextDisplaySubmenu';
 import { useSmartMenuPosition } from './useSmartMenuPosition';
 import { uiAlert, uiConfirm, uiPrompt } from '../../lib/uiDialog';
@@ -418,13 +420,14 @@ export function ItemContextMenu({ menu, onClose }: ItemContextMenuProps) {
   /** v199: 「放大预览」—— 和双击走同一套流程：先授权协议作用域，再换成 asset 地址。 */
   async function openImagePreviewAction() {
     const path = currentItem.path;
+    onClose();
     try {
+      if (!await ensureShortcutTarget(currentItem)) return;
       openImagePreview({ src: await toPreviewSrc(path), path, name: currentItem.name || '图片', itemId: currentItem.id, crop: resolveImageCrop(currentItem) ?? undefined });
       void collectDirectoryPreviews(previewableItemsOfDirectory(activeDirectory)).then(updateImagePreviewEntries).catch(() => undefined);
     } catch (error) {
       showLauncherNotice(`打不开预览：${String(error)}`);
     }
-    onClose();
   }
 
   function saveEditedItem(patch: Partial<ShortcutItem>) {
@@ -557,6 +560,20 @@ export function ItemContextMenu({ menu, onClose }: ItemContextMenuProps) {
     updateItem(currentItem.id, { imageCrop: undefined });
     showLauncherNotice(`「${currentItem.name}」的缩略图已还原为整张图`);
     onClose();
+  }
+
+  /** v285: 改图片卡片的显示名称 —— 只改启动器里显示的文字，不动磁盘上的真实文件名。 */
+  async function renameImageCard() {
+    const next = await uiPrompt('图片名称', currentItem.name, '重命名图片卡片');
+    if (next === null) return;
+    const name = next.trim();
+    if (!name || name === currentItem.name) {
+      onClose();
+      return;
+    }
+    onClose();
+    updateItem(currentItem.id, { name });
+    showLauncherNotice(`已重命名为：${name}`);
   }
 
   // v153: 切换全局“显示完整名称”（项目卡片名称不再按最大显示行数截断）。
@@ -737,6 +754,36 @@ export function ItemContextMenu({ menu, onClose }: ItemContextMenuProps) {
               <div className="menu-item" onMouseEnter={() => setOpenSubmenu(null)} onClick={() => void openImagePreviewAction()}>
                 <span>放大预览 / 提取文字</span><Maximize size={14} />
               </div>
+            )}
+            {canRelocate(currentItem) && (
+              <div className="menu-item" title="选择原文件或文件夹的新位置，保留卡片设置" onMouseEnter={() => setOpenSubmenu(null)} onClick={() => { onClose(); void relocateShortcut(currentItem); }}>
+                <span>重新定位…</span><FolderSearch size={14} />
+              </div>
+            )}
+            {isImageCard && canRelocate(currentItem) && (
+              <div className="menu-item" title="将原图复制到 Yue 的数据目录，并让卡片使用副本" onMouseEnter={() => setOpenSubmenu(null)} onClick={() => { onClose(); void saveImageCardCopy(currentItem); }}>
+                <span>保存独立副本…</span><Save size={14} />
+              </div>
+            )}
+            {isImageCard && !isMirroredItemId(currentItem.id) && (
+              <>
+                <div
+                  className="menu-item"
+                  title="换一张图片填进这张卡片：卡片大小、名称、位置都不变；框选和缩放会跟着清掉"
+                  onMouseEnter={() => setOpenSubmenu(null)}
+                  onClick={() => { onClose(); void relocateShortcut(currentItem, true); }}
+                >
+                  <span>更换图片…</span><ImagePlus size={14} />
+                </div>
+                <div
+                  className="menu-item"
+                  title="只改启动器里显示的名字，不重命名磁盘上的图片文件"
+                  onMouseEnter={() => setOpenSubmenu(null)}
+                  onClick={() => void renameImageCard()}
+                >
+                  <span>重命名图片</span><Pencil size={14} />
+                </div>
+              </>
             )}
             <div className="menu-item" onClick={() => { launchShortcutItem(currentItem, false).catch((error) => uiAlert(`启动失败：${String(error)}`)); onClose(); }}>打开</div>
             <div className="menu-item" onClick={() => { launchShortcutItem(currentItem, true).catch((error) => uiAlert(`启动失败：${String(error)}`)); onClose(); }}>

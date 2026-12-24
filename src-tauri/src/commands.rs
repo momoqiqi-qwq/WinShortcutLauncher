@@ -816,8 +816,10 @@ fn open_file_location_blocking(path: &str) -> Result<(), String> {
 
 /// 写整份配置 JSON。文件可能有几百 KB，别占着主线程。
 #[tauri::command]
-pub async fn save_config(config: String, path: String) -> Result<(), String> {
-  crate::blocking::offload(move || fs::write(path, config).map_err(|error| error.to_string())).await
+pub async fn save_config(config: String, path: String, skip_if_unchanged: Option<bool>) -> Result<bool, String> {
+  crate::blocking::offload(move || crate::config_file::save_config_if_needed(
+    Path::new(&path), config.as_bytes(), skip_if_unchanged.unwrap_or(false),
+  ).map_err(|error| error.to_string())).await
 }
 
 #[tauri::command]

@@ -60,6 +60,11 @@ export interface ColorClusterFramesProps {
   clampInside?: boolean;
   /** 排序拖动中淡出，避免框停在旧位置。 */
   suppressed?: boolean;
+  /**
+   * v286: 外部布局变化信号（自动填充重摆后会传入新的对象）。
+   * 卡片位置变了但 `clusters` 没变时，靠它触发重新量测，否则框会停在旧坐标上。
+   */
+  layoutKey?: unknown;
   /** v227: 允许抓框边把整组一起拖动（默认关闭）。 */
   dragEnabled?: boolean;
   /** v227: 落点指示条，由调用方渲染在同一个定位父级里。 */
@@ -106,6 +111,7 @@ export function ColorClusterFrames({
   pad = 5,
   clampInside = false,
   suppressed = false,
+  layoutKey,
   dragEnabled = false,
   insertIndicatorRef,
   onClusterDrop,
@@ -129,7 +135,13 @@ export function ColorClusterFrames({
         const id = element.dataset[dataKey];
         if (id) elementById.set(id, element);
       });
-      if (backfill) applyClusterBackfill(node!, elementById, clusters);
+      if (backfill) {
+        applyClusterBackfill(node!, elementById, clusters);
+      } else {
+        // v286: 关掉补位（例如开了「自动填充空位」）时，把上次补位留下的 left/top 和标记清干净，
+        // 否则卡片会带着旧的绝对坐标停在原地，和新的坐标打架。
+        node!.querySelectorAll<HTMLElement>('[data-backfilled]').forEach(clearClusterBackfill);
+      }
 
       // 外扩 pad 后夹进容器：只夹左上（右上/下溢出属于滚动内容，裁掉才是对的）。
       const frameRect = (element: HTMLElement): ClusterSegmentRect => {
@@ -183,7 +195,7 @@ export function ColorClusterFrames({
       stop();
       if (backfill) node.querySelectorAll<HTMLElement>('[data-backfilled]').forEach(clearClusterBackfill);
     };
-  }, [clusters, containerRef, itemSelector, dataKey, pad, clampInside, suppressed, backfill]);
+  }, [clusters, containerRef, itemSelector, dataKey, pad, clampInside, suppressed, backfill, layoutKey]);
 
   const frames = clusters
     .map((cluster) => ({ cluster, segments: segments[cluster.id] ?? [] }))

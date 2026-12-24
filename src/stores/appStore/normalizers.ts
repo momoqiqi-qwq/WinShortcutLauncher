@@ -821,6 +821,7 @@ export function normalizeDisplay(value?: unknown): DisplaySettings {
     settingsFontSize: Math.round(clampDisplayNumber(display?.settingsFontSize, 9, 20, defaultDisplay.settingsFontSize)),
     showFullItemName: display?.showFullItemName === true,
     presentationMode: display?.presentationMode === true,
+    autoFillGrid: display?.autoFillGrid === true,
     uiScale: normalizeUiScale(legacyScale ?? mainUiScale),
     mainUiScale: normalizeUiScale(mainUiScale),
     settingsUiScale: normalizeUiScale(settingsUiScale),

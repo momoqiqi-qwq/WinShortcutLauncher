@@ -74,6 +74,21 @@ describe('链接子目录 / 链接父目录：跨配置生效', () => {
     resetStore();
   });
 
+  it('读取链接源时切换配置，旧目录树不会写回新工作区', async () => {
+    useAppStore.getState().addLinkedDirectory('g-main', {
+      profileId: SOURCE_PROFILE,
+      groupId: 'g-src',
+      directoryId: 'd-src-tools',
+    });
+    const running = syncDirectoryLinks();
+    activeProfileId = 'other';
+    resetStore();
+    const fresh = useAppStore.getState().groups;
+    await running;
+    expect(useAppStore.getState().groups).toBe(fresh);
+    expect(linkDirectory()).toBeUndefined();
+  });
+
   it('新建链接子目录后，另一个配置里的项目会同步进来', async () => {
     const directoryId = useAppStore.getState().addLinkedDirectory('g-main', {
       profileId: SOURCE_PROFILE,

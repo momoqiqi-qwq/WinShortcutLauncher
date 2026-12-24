@@ -1,4 +1,4 @@
-<div align="center">
+# Yue launcher v0.1.293
 
 <img src="./assets/hero.svg" alt="WinShortcutLauncher" width="1000" />
 
@@ -29,9 +29,18 @@
 
 ---
 
-# Yue launcher v0.1.274
+# Yue launcher v0.1.293
 
 Yue launcher 是基于 Tauri 2、React 18、TypeScript 和 Vite 的 Windows 快捷启动器。
+
+### 可选轻量构建（v0.1.292）
+
+默认构建依旧包含高精度与标准 PP-OCR 离线模型。若更在意便携版大小，可在**独立源码工作区**运行：
+
+    $env:CARGO_TARGET_DIR = "<独立输出目录>"
+    npm run tauri:build -- --features lite-ocr --no-bundle
+
+该特性不编入高精度检测/识别模型（原始文件总计约 132 MiB），但保留标准 PP-OCR 与取字文字层，完全离线；界面显示「PP-OCR（轻量版内置）」而非高精度引擎，识别精度可能下降。模型源文件不需要删除。请将轻量产物另存为 Yue Launcher Lite.exe 供明确选择，不要覆盖当前的全功能便捷版；两个版本仍使用相同应用标识/配置，勿同时运行。构建后的实际体积须以产物测量为准。
 
 设置 → 数据中提供配置导入/导出：导出时可在文件对话框中指定文件夹和文件名；自动保存支持指定目录、文件名、1–120 分钟间隔，并可开启“退出或关机时再保存一次”（开启后配置变更会及时更新文件，避免关机前来不及写盘）。
 

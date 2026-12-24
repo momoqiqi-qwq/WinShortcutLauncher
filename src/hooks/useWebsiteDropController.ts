@@ -4,7 +4,7 @@ import { listen } from '@tauri-apps/api/event';
 import { useDragDrop } from './useDragDrop';
 import { useAppStore } from '../stores/appStore';
 import { uiWebsiteNameChoice } from '../lib/uiDialog';
-import { createUrlShortcut } from '../lib/createShortcutItems';
+import { createFastShortcutItemsFromPaths, createUrlShortcut, hydrateShortcutItemsFromPaths } from '../lib/createShortcutItems';
 import { resolveWebsiteTitle, shouldApplyDeferredWebsiteTitle, websiteMetadataPatch } from '../lib/websiteTitle';
 import { buildOnlineFaviconUrl } from '../lib/faviconProviders';
 import { showLauncherNotice } from '../lib/notify';
@@ -32,6 +32,7 @@ import { consumeIconDrop, isIconDropZoneAt, isIconDropZoneElement, toCssPoint } 
 import { isStartMenuDirectory } from '../lib/startMenu';
 import { isMappedDirectory } from '../lib/mappedFolder';
 import { copyHtmlIntoFolder, getHtmlPath, isHtmlDirectory } from '../lib/htmlFolder';
+import { imageCardPatch, isImageFilePath } from '../lib/imageCard';
 import type { BrowserRouteOverride, Directory, Group, ItemClickAction } from '../types';
 
 export type DropTargetSelection = { groupId: string; directoryId: string } | null;
@@ -431,9 +432,22 @@ export function useWebsiteDropController({ disabled }: WebsiteDropControllerOpti
       void addPathsToMirror(mirrorTarget.directoryId, paths);
       return;
     }
+    // v283：图片文件拖进来直接建成「图片卡片」项目，不再进「添加快捷项目」对话框。
+    const imageTarget = preferredTarget ?? activeFallbackTarget();
+    const imagePaths = imageTarget ? paths.filter((path) => isImageFilePath(path.trim())) : [];
+    const restPaths = imagePaths.length ? paths.filter((path) => !isImageFilePath(path.trim())) : paths;
+    if (imageTarget && imagePaths.length) {
+      const imageItems = createFastShortcutItemsFromPaths(imagePaths).map((item) => ({ ...item, ...imageCardPatch() }));
+      useAppStore.getState().addItems(imageTarget.groupId, imageTarget.directoryId, imageItems);
+      showLauncherNotice(imagePaths.length > 1 ? `已添加 ${imagePaths.length} 个图片项目` : '已添加图片项目');
+      void hydrateShortcutItemsFromPaths(imagePaths, imageItems.map((item) => item.id), (itemId, patch) => {
+        useAppStore.getState().updateItem(itemId, patch);
+      }).catch(() => undefined);
+      if (!restPaths.length) return;
+    }
     void (async () => {
       const filePaths: string[] = [];
-      for (const path of paths) {
+      for (const path of restPaths) {
         if (/\.(url|website)$/i.test(path.trim())) {
           const resolvedUrl = await invoke<string>('read_url_shortcut', { path }).catch(() => '');
           const normalizedUrl = normalizeDroppedUrl(resolvedUrl || '');

@@ -1,10 +1,15 @@
 import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import {
   AlertTriangle,
+  Check,
   Command as CommandIcon,
+  Copy,
+  CornerUpRight,
   FileText,
   Folder,
   Layers,
+  LayoutGrid,
+  List,
   Palette,
   Search,
   Settings,
@@ -17,9 +22,10 @@ import { normalizeGlobalSearchSettings } from '../../lib/globalSearchSettings';
 import { chooseIconResolveCommand, getCachedIcon, isDirectImageSource, resolveIconDataUrl, setIconParallelTasks, type IconResolveCommand } from '../../lib/iconCache';
 import type { CommandUsage, ShortcutItem } from '../../types';
 import type { PaletteEntry, PaletteEntryKind } from '../../lib/commandPalette';
-import { searchPaletteEntries } from '../../lib/commandPalette';
+import { canCopyPaletteEntry, canLocatePaletteEntry, getPaletteEntryCopyText, searchPaletteEntries } from '../../lib/commandPalette';
 // v228: 演示模式 —— 搜索结果里的便签正文 / 文本框正文只显示前 3 位。
 import { maskPresentationText } from '../../lib/presentationMode';
+import type { GlobalSearchResultView } from '../../lib/globalSearchScope';
 import { useAppStore } from '../../stores/appStore';
 import { shortcutMatchesEvent } from '../../lib/keyboardShortcuts';
 import './GlobalSearchModal.css';
@@ -33,6 +39,10 @@ export interface GlobalSearchModalProps {
   onClose: () => void;
   onExecute: (entry: PaletteEntry, alternate?: boolean) => void | Promise<void>;
   onNavigate?: (entry: PaletteEntry) => void | Promise<void>;
+  /** V275: 结果行的「复制」按钮 —— 项目取路径（文本框取正文）、便签取正文、目录取名字。 */
+  onCopyEntry?: (entry: PaletteEntry) => void | Promise<void>;
+  /** V275: 结果行的「转跳」按钮 —— 直接定位到 配置 / 父目录 / 子目录，不受 Enter 动作设置影响。 */
+  onLocateEntry?: (entry: PaletteEntry) => void | Promise<void>;
   getActionSwitchState?: (entry: PaletteEntry) => boolean;
   /**
    * V226: 「全配置」开关 —— 打开后把其它配置的项目类条目并进来一起搜。
@@ -51,6 +61,9 @@ export interface GlobalSearchModalProps {
    */
   searchNotesOnly?: boolean;
   onToggleSearchNotesOnly?: () => void;
+  /** V276: 结果区排法 —— 一行一条的列表，或铺成多行多列的宫格。 */
+  resultView?: GlobalSearchResultView;
+  onToggleResultView?: () => void;
 }
 
 function getSearchIconTarget(item: ShortcutItem, mode: GlobalSearchSettings['iconResolveMode']): { direct?: string; command?: IconResolveCommand; path?: string } {
@@ -153,6 +166,8 @@ export function GlobalSearchModal({
   onClose,
   onExecute,
   onNavigate,
+  onCopyEntry,
+  onLocateEntry,
   getActionSwitchState,
   allProfiles = false,
   allProfilesLoading = false,
@@ -162,6 +177,8 @@ export function GlobalSearchModal({
   onToggleAllProfiles,
   searchNotesOnly = false,
   onToggleSearchNotesOnly,
+  resultView = 'list',
+  onToggleResultView,
 }: GlobalSearchModalProps) {
   const closeShortcut = useAppStore((state) => state.shortcuts.closeOverlay);
   const settings = useMemo(() => normalizeGlobalSearchSettings(settingsPatch), [settingsPatch]);
@@ -171,6 +188,12 @@ export function GlobalSearchModal({
   const [executingId, setExecutingId] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const activeRowRef = useRef<HTMLDivElement>(null);
+  // V275: 复制成功后按钮短暂变成对勾，避免「点了到底成没成」的疑问。
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const copiedTimerRef = useRef<number | null>(null);
+  useEffect(() => () => {
+    if (copiedTimerRef.current) window.clearTimeout(copiedTimerRef.current);
+  }, []);
 
   useEffect(() => setIconParallelTasks(settings.iconParallelTasks ?? 6), [settings.iconParallelTasks]);
   useEffect(() => {
@@ -234,6 +257,31 @@ export function GlobalSearchModal({
   async function requestNavigate(entry: PaletteEntry) {
     if (!onNavigate || !entry.settingTab || executingId) return;
     await onNavigate(entry);
+  }
+
+  /** V275: 「复制」按钮 —— 复制完不关面板，可以连着复制好几条。 */
+  async function requestCopy(entry: PaletteEntry) {
+    if (!onCopyEntry || executingId) return;
+    await onCopyEntry(entry);
+    setCopiedId(entry.id);
+    if (copiedTimerRef.current) window.clearTimeout(copiedTimerRef.current);
+    copiedTimerRef.current = window.setTimeout(() => setCopiedId(null), 1400);
+  }
+
+  /** V275: 「转跳」按钮 —— 切到对应配置并落到父目录 / 子目录，不受 Enter 动作设置影响。 */
+  async function requestLocate(entry: PaletteEntry) {
+    if (!onLocateEntry || executingId) return;
+    await onLocateEntry(entry);
+  }
+
+  function copyHint(entry: PaletteEntry) {
+    const text = getPaletteEntryCopyText(entry);
+    return text ? `复制：${text.length > 64 ? `${text.slice(0, 64)}…` : text}` : '复制';
+  }
+
+  function locateHint(entry: PaletteEntry) {
+    const trail = [entry.profileName, entry.groupName, entry.directoryName].filter(Boolean).join(' / ');
+    return trail ? `转跳到：${trail}` : '转跳到所在位置';
   }
 
   function usesActionSwitch(entry: PaletteEntry) {
@@ -312,6 +360,16 @@ export function GlobalSearchModal({
             <StickyNote size={15} />
             <span>便签正文</span>
           </button>
+          <button
+            type="button"
+            className={`global-search-scope global-search-view-toggle ${resultView === 'grid' ? 'active' : ''}`}
+            aria-pressed={resultView === 'grid'}
+            title={resultView === 'grid' ? '切换成列表视图（一行一条）' : '切换成宫格视图（多行多列）'}
+            onClick={() => onToggleResultView?.()}
+          >
+            {resultView === 'grid' ? <List size={15} /> : <LayoutGrid size={15} />}
+            <span>{resultView === 'grid' ? '列表' : '宫格'}</span>
+          </button>
           <button type="button" className="global-search-close" onClick={onClose} title="关闭"><X size={16} /></button>
         </div>
 
@@ -322,7 +380,7 @@ export function GlobalSearchModal({
             : `支持模糊匹配${settings.enablePinyin ? ' · 完整拼音 · 拼音首字母' : ''}`}</span>
         </div>
 
-        <div className="global-search-results" role="listbox" aria-label="搜索结果">
+        <div className={`global-search-results ${resultView === 'grid' ? 'is-grid' : ''}`} role="listbox" aria-label="搜索结果">
           {rows.map((row, index) => (
             <div
               key={row.id}
@@ -355,6 +413,30 @@ export function GlobalSearchModal({
                 {settings.showFullPath && row.detail && <div className="global-search-path">{highlightText(row.detail, query, settings.highlightMatches)}</div>}
               </div>
               <div className="global-search-actions">
+                {canCopyPaletteEntry(row) && onCopyEntry && (
+                  <button
+                    type="button"
+                    className={`global-search-row-action ${copiedId === row.id ? 'is-done' : ''}`}
+                    aria-label={`复制：${row.title}`}
+                    title={copyHint(row)}
+                    disabled={Boolean(executingId) && executingId !== row.id}
+                    onClick={(event) => { event.stopPropagation(); void requestCopy(row); }}
+                  >
+                    {copiedId === row.id ? <Check size={14} /> : <Copy size={14} />}
+                  </button>
+                )}
+                {canLocatePaletteEntry(row) && onLocateEntry && (
+                  <button
+                    type="button"
+                    className="global-search-row-action"
+                    aria-label={`转跳到：${row.title}`}
+                    title={locateHint(row)}
+                    disabled={Boolean(executingId) && executingId !== row.id}
+                    onClick={(event) => { event.stopPropagation(); void requestLocate(row); }}
+                  >
+                    <CornerUpRight size={14} />
+                  </button>
+                )}
                 {usesActionSwitch(row) ? (
                   <button
                     type="button"

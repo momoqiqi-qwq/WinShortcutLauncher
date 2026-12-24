@@ -44,6 +44,37 @@ export interface PaletteEntry {
   profileColor?: string;
 }
 
+/**
+ * V275: 结果行上的「复制」按钮取哪段文本 —— 项目取路径（文本框项目取正文），
+ * 便签取正文，父目录 / 子目录没有可复制的路径，退回名字。
+ */
+export function getPaletteEntryCopyText(entry: PaletteEntry): string {
+  if (!entry) return '';
+  if (entry.kind === 'item' && entry.item) {
+    if (entry.item.type === 'text') {
+      const text = String(entry.item.textBox?.text ?? '').trim();
+      return text || entry.title;
+    }
+    const path = typeof entry.item.path === 'string' ? entry.item.path.trim() : '';
+    return path || entry.title;
+  }
+  if (entry.kind === 'note') {
+    const text = String(entry.searchText ?? entry.detail ?? '').trim();
+    return text || entry.title;
+  }
+  return entry.title;
+}
+
+/** V275: 只有项目、父目录、子目录、便签在「配置 / 父目录 / 子目录」里真的有位置。 */
+export function canLocatePaletteEntry(entry: PaletteEntry): boolean {
+  return entry.kind === 'item' || entry.kind === 'group' || entry.kind === 'directory' || entry.kind === 'note';
+}
+
+/** V275: 有可复制内容的结果才显示复制按钮（与可转跳同一批）。 */
+export function canCopyPaletteEntry(entry: PaletteEntry): boolean {
+  return canLocatePaletteEntry(entry);
+}
+
 export const normalizePaletteText = normalizeSearchText;
 export const toPinyinInitials = toSharedPinyinInitials;
 
@@ -154,11 +185,52 @@ export function searchPaletteEntries(
   settings: GlobalSearchSettings,
   usage: Record<string, CommandUsage>,
 ) {
-  return entries
-    .map((entry) => ({ ...entry, score: scorePaletteEntry(entry, query, settings, usage[entry.usageKey]) }))
-    .filter((entry) => (entry.score ?? 0) > 0)
-    .sort((left, right) => (right.score ?? 0) - (left.score ?? 0) || Number(Boolean(right.favorite)) - Number(Boolean(left.favorite)) || String(left.title ?? '').localeCompare(String(right.title ?? ''), 'zh-Hans-CN'))
-    .slice(0, settings.maxResults);
+  type Scored = { entry: PaletteEntry; score: number; index: number };
+  const compare = (left: Scored, right: Scored) => right.score - left.score
+    || Number(Boolean(right.entry.favorite)) - Number(Boolean(left.entry.favorite))
+    || String(left.entry.title ?? '').localeCompare(String(right.entry.title ?? ''), 'zh-Hans-CN')
+    || left.index - right.index; // preserve stable ties from the previous full sort
+  const limit = settings.maxResults;
+  // Keep historical slice semantics for unusual unnormalized caller inputs.
+  if (!Number.isInteger(limit) || limit < 0 || limit >= entries.length) {
+    return entries.map((entry, index) => ({ entry, index, score: scorePaletteEntry(entry, query, settings, usage[entry.usageKey]) }))
+      .filter(({ score }) => score > 0).sort(compare).slice(0, limit)
+      .map(({ entry, score }) => ({ ...entry, score }));
+  }
+  if (limit === 0) return [];
+
+  // Worst match is at the root. Score every entry, but only retain the best K.
+  // O(N log K) comparisons / O(K) temporary matches rather than sorting N rows.
+  const heap: Scored[] = [];
+  for (let index = 0; index < entries.length; index += 1) {
+    const entry = entries[index];
+    const score = scorePaletteEntry(entry, query, settings, usage[entry.usageKey]);
+    if (!(score > 0)) continue;
+    const match = { entry, score, index };
+    if (heap.length < limit) {
+      let child = heap.push(match) - 1;
+      while (child > 0) {
+        const parent = (child - 1) >> 1;
+        if (compare(heap[child], heap[parent]) <= 0) break;
+        [heap[parent], heap[child]] = [heap[child], heap[parent]];
+        child = parent;
+      }
+      continue;
+    }
+    if (compare(match, heap[0]) >= 0) continue;
+    heap[0] = match;
+    let parent = 0;
+    while (true) {
+      const left = parent * 2 + 1;
+      const right = left + 1;
+      if (left >= heap.length) break;
+      const child = right < heap.length && compare(heap[right], heap[left]) > 0 ? right : left;
+      if (compare(heap[child], heap[parent]) <= 0) break;
+      [heap[parent], heap[child]] = [heap[child], heap[parent]];
+      parent = child;
+    }
+  }
+  return heap.sort(compare).map(({ entry, score }) => ({ ...entry, score }));
 }
 
 export function buildPaletteEntries(

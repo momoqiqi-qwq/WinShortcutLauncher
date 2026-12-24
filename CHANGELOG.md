@@ -4,7 +4,175 @@
 
 ---
 
-## V274（最新）— 文件夹项目可以变成「文件夹框」，框里直接列出内容
+## V293（最新）— 备份自修复与混合卡片布局
+
+- 自动保存以实际备份文件内容为准；文件被移动、删除或外部修改后，下一次自动保存会恢复当前配置。前端不再缓存多份完整配置文本来决定跳过写入。
+- 混合尺寸卡片改用按纵向边界扫描的活动矩形集合，保留原有最靠上、最靠左规则，减少重复扫描和排序。
+
+---
+
+## V292 — 配置备份可靠性与大目录性能
+
+- 切换配置后自动保存重新绑定工作区会话；并发导出与自动保存按路径顺序写入，写入失败不会阻断后续请求。
+- 本地配置文件使用同目录临时文件完整写入后原子替换，避免把旧备份截断；保存进行中收到修改会排队补存。
+- 大量同尺寸卡片使用等尺寸快速布局，保留原先的左上优先规则；全局搜索只保留设置指定数量的最优匹配，保留结果排序规则。
+- 全功能构建保持原样；新增显式 Cargo 特性 lite-ocr，可在独立工作区构建不嵌入 132 MiB 高精度模型的版本，图片取字仍使用标准离线 PP-OCR，并显示实际引擎。未删除任何模型、未安装或替换当前运行程序。
+
+---
+
+## V291 — 防止重启后配置互相覆盖
+
+- 配置菜单、全局搜索和链接定位共用同一条切换流程。旧配置存档、目标正文和当前配置标识一起提交。保存失败会取消切换，刷新只重新读取列表。
+- 首次打开时检查旧工作区归属，无法确认的内容另存为“旧工作区副本”。图标缓存限制总量，工作区独立保存。切换前发起的链接同步不能覆盖新工作区。
+- 每份配置保留最近 5 次变更前的存档。通过“多配置 → … → 历史版本 → 恢复为副本”可找回旧内容。
+
+---
+
+## V290 — 文本框里的链接可 Ctrl+点击直接打开
+
+- 文本框卡片里的链接（http/https）现在支持 Ctrl+点击直接打开：走和网址项目相同的启动通道，默认浏览器或打开方式里配置的浏览器，并沿用启动后的最小化/隐藏设置。
+- 普通左键单击文本框仍是复制正文、双击仍是改字；Ctrl+点击没落在链接上时保持原来的行为。链接仍按富文本白名单渲染，`javascript:` 等危险协议不会打开。
+- 相关代码：`src/lib/textLink.ts`、`src/components/ContentArea/ItemCard.tsx`、`src/lib/launchShortcut.ts`；`src/lib/__tests__/textLink.test.ts` 覆盖手势与协议判定。
+
+---
+
+## V289 — 失效图片卡片可直接删除
+
+- 图片无法访问或加载失败时，在「重新定位」旁增加「删除」。只移除当前卡片，不删除磁盘上的原图或独立副本，沿用「删除项目时确认」设置。
+- 小卡片自动缩为图标按钮。多选模式、只读镜像和文件夹框不显示此删除入口。
+
+---
+
+## V288 — 文件移走后可重新定位，图片可另存独立副本
+
+- 图片卡片加载失败时可重试或重新定位。找回同一张图会保留名称、位置、尺寸、缩放和框选；「更换图片」仍会重置缩放和框选。
+- 本地文件和文件夹打不开时可重新选择目标，不用删掉原项目。取消或选择无效目标不会改写原路径，重新定位后不会自动运行新文件。
+- 图片卡片右键可选择「保存独立副本」，把卡片改为引用应用数据目录里的图片。原文件不动，此后修改或清理原文件不影响该副本。已经丢失且没有副本的文件仍需从其他位置找回。
+
+---
+
+## V287 — 往链接目录里加项目，会同步写进被链接的源目录
+
+- 之前链接是单向的：源里加东西链接里立刻有，但往链接里加的东西只留在本地（同步时当 `locals` 保留），源那边永远看不到。现在**两个方向都通** —— 在链接目录里新建快捷方式、导入文件、拖网页 / 拖图片、收 Link Drop、多账号生成、中转站投递，落点都会写进源子目录。
+- 新增 `src/lib/linkItemForward.ts`：
+  - `resolveLinkWriteTarget()` 认出两种链接形态 —— 链接子目录本体（`kind='link'`，取 `directory.link`）和链接父目录里镜像出来的子目录（id 形如 `linkdir:g:<owner>:<src>`，取 `group.link` + 源子目录 id）；自指链接直接放过，避免来回打架。
+  - 源在**当前配置** → 一次 `setState` 写进源目录，紧接着就地跑一遍 `applyLinkSources` 把镜像重算，卡片立刻出现（不等 60ms 去抖）；同时 `syncDirectoryLinks()` 兜住跨配置的其它链接。
+  - 源在**其他配置** → `getConfigProfileConfig` → 追加 → `saveConfigProfileConfig` 写回（不切配置、不动当前工作区），写完 `invalidateLinkSourceCache` + 同步。多次添加用一条 promise 队列串起来，避免并发读改写丢一次。
+- 写入成功后**不在链接目录里留本地副本**：镜像同步会把它带进来，留一份就是双卡。
+- 兜底：源目录被删、源不是普通目录（notes / html / mapped / startMenu / all）、源本身是镜像子目录、配置不存在 —— 一律退回「只加在链接目录本地」并提示一次「链接源写不进去，这次只加在链接目录里」，点下去的东西不会凭空消失。
+- `itemSlice.addItems` 先走转发，未接管才执行原来的本地追加；`src/lib/__tests__/linkItemForward.test.ts` 覆盖同配置 / 父目录镜像 / 不可写源 / 普通目录 / 跨配置五条路径。
+- 四处版本号同步到 0.1.287。
+
+---
+
+## V286 — 设置里新增「自动填充空位」，大小不一的卡片不再留大洞
+
+- 「设置 → 界面 → 文字与项目布局」新增**自动填充空位**开关，同一套开关在「当前子目录独立设置」里也有，可以只给某个子目录开。
+- 打开后内容区不再按行硬排：先量出每张卡片的真实宽高（图片卡片、文字框、文件夹框都能拖大小），再用 `packCardRects` 按「显示顺序、能放下就往前塞」算坐标 —— 高卡片下方、行尾那些放不下任何项目的大块空白，会被后面的小卡片补上。
+- 只改变**视觉摆放位置**：`order`、自定义排序、编号一个字节都不动，关掉开关立刻恢复原来的 flex 排法。
+- 拖动排序、拖卡片边缘改大小、整组拖动期间暂停重摆，避免卡片在手底下跳位置；停手后自动补摆一次。
+- 开了自动填充时自动关掉「同色组内补位」（两套定位会互相覆盖），成组框、组拖动、落点指示条照旧可用。
+- 设置搜索里搜「自动填充 / 空位 / 空白 / 紧凑 / 排列 / 布局」都能直接找到，并可在搜索结果行里内联开关。
+
+---
+
+## V285 — 图片卡片能换图、能改名：右键菜单多了「更换图片…」「重命名图片」
+
+- `src/components/ContextMenu/ItemContextMenu.tsx` 新增 `changeImagePath()`：`open({ multiple: false, directory: false, title: '更换图片', defaultPath, filters: [{ name: '图片', extensions: IMAGE_CARD_EXTENSIONS }] })` 选一张图，`defaultPath` 取当前图片所在目录（`Math.max(currentPath.lastIndexOf('\\'), currentPath.lastIndexOf('/'))` 截出来）；选中后先 `await allowImagePreview(nextPath)` 放行 asset 协议，再 `updateItem(currentItem.id, { path: nextPath, imageCrop: undefined, imageZoom: undefined })`。卡片尺寸、名称、位置一点不动；框选和缩放跟着清掉，因为旧裁剪对新图没有意义。
+- 新增 `renameImageCard()`：`uiPrompt('图片名称', currentItem.name, '重命名图片卡片')` → `updateItem(currentItem.id, { name })`。只改启动器里显示的文字，**不重命名磁盘上的真实图片文件**（与 `DirectoryContextMenu` 的「只改显示名称」同一口径）。
+- 两个菜单项都只在 `isImageCard` 时渲染，位置在「放大预览 / 提取文字」之后、「打开」之前；`title` 写明后果（卡片尺寸名称不动 / 不碰真实文件名），图标复用现成的 `ImagePlus` / `Pencil`。
+- import 行补 `IMAGE_CARD_EXTENSIONS`、`allowImagePreview`（`src/lib/imageCard.ts` 的 `:17` 与 `:151`）。
+- 四处版本号同步到 0.1.285。
+
+## V284 — 拖动弹出多加一道「拖过界面一半」：指针越过中线再靠近，面板才滑出来
+
+- 贴边隐藏面板的「拖动提前显示」原来只看距离——指针离隐藏位置 220 px 以内就弹；现在多一道条件：指针必须先越过屏幕中线、进到贴着隐藏边的那半边，再满足 220 px 接近判定，两道都过才弹。
+- 中线按垂直于隐藏边的那根轴量：面板藏在左/右边看 x，藏在上/下边看 y；隐藏边自己那根轴上没有「一半」可言，不参与判断。
+- 新增 `crossed_midline(edge, rect, x, y)`（`src-tauri/src/edge_dock_native.rs`），复用现成的 `Edge` 与 `SimpleRect`，不引入新结构。
+- 其余四道判定（左键按住并移动过 12 px、拖动源窗口几何没变、指针已离开源窗口、离面板 220 px 以内）与「松手后自动收起」逻辑原样保留；关掉「拖动文件或网页时提前显示面板」时行为完全不变。
+- 设置页那段说明文案同步改写，讲清「先拖过界面一半才算走近」。
+- 四处版本号同步到 0.1.284。
+
+## V283 — 把图片拖进窗口直接变图片卡片：PNG/JPG 不再弹「添加快捷项目」对话框
+
+- `src/hooks/useWebsiteDropController.ts` 的 `handleDropPaths`（:409）在便签 / HTML / 镜像三个特例分支之后、网址与普通文件进 `DropImportDialog` 之前插入图片分流：`const imagePaths = imageTarget ? paths.filter((path) => isImageFilePath(path.trim())) : []`，命中就用 `createFastShortcutItemsFromPaths(imagePaths).map((item) => ({ ...item, ...imageCardPatch() }))` 建项目并 `useAppStore.getState().addItems(imageTarget.groupId, imageTarget.directoryId, imageItems)`，随后异步 `hydrateShortcutItemsFromPaths(...)` 补真实文件名与图标。
+- 改前 PNG/JPG 被当普通文件 push 进 `filePaths`，弹「添加快捷项目」对话框，还得手动右键「转为图片卡片」；现在落手即生成 240×180 缩略图卡片（`imageCardPatch()` 见 `src/lib/imageCard.ts:101`，`imageSize` 取 `defaultImageCardSize()`）。
+- 混合拖入（图片 + 其它文件）只消化图片：`const restPaths = imagePaths.length ? paths.filter((path) => !isImageFilePath(path.trim())) : paths`，剩余文件继续走原逻辑；末尾 `if (!restPaths.length) return;` 避免弹空对话框。
+- 图标落点 `consumeIconDrop` 仍在 `handleDropPaths` 之前调用，把图片当图标用的既有路径不受影响；便签 / HTML 文件夹 / 开始菜单镜像 / `.url` / `.website` 分支与 `DropImportDialog` 流程原样保留。
+- 图片资产放行由卡片自己调 `allowImagePreview`（`src/components/ContentArea/ItemCard.tsx:273`），拖入流程不需要额外处理。
+- 四处版本号同步到 0.1.283。
+## V282 — Link Drop 收件箱打开不再卡：内容没变的快照不再唤醒订阅者，列表也不再整层做进场动画
+
+- `src/lib/linkDrop.ts` 的 `publish(next)` 先比内容：新增 `sameItems(a, b)` / `sameSnapshot(a, b)`，逐字段比 `running` / `port` / `clients` / `unread` / `storePath` / `connectedAt` / `targetProfiles` / `lastError`，再逐条比每个 item 的 `id` / `url` / `title` / `favicon` / `read` / `receivedAt` / `landedAt` / `sourceLabel` / `target?.directoryId`，全同就直接 return。改前 Rust 每次数据变化都整份 `app.emit(STATE_EVENT, self.snapshot())`（`src-tauri/src/link_hub.rs:239`，500 条全量深拷贝 + 序列化），而客户端数重算、重复 refresh 这类事件里内容一个字都没变，每发一次就让顶栏、面板、落地钩子各重渲染一轮。
+- 新增单字段订阅 `useLinkDropUnread(): number` 与 `useLinkDropItems(): LinkDropItem[]`。`src/components/TopBar/TopBar.tsx:21` 改为导入 `useLinkDropUnread`，`:425-426` 改成 `const linkDropUnread = useLinkDropUnread();` —— 顶栏只为一个小红点，原来订阅整份快照，连带 dnd-kit sensors 和分组排序 memo 一起重建。
+- `src/components/LinkDrop/LinkDropPanel.css`：删掉面板上的 `backdrop-filter: blur(var(--panel-blur, 12px))`，底色从 `color-mix(… 96% …)` 提到 98%。满高固定面板 + `translate3d` 进场动画期间 WebView2 每帧都要重算整块背景模糊，是打开掉帧的头号原因。
+- 同文件 `:27-29` 的 `.link-drop-panel > *` 收窄为 `.link-drop-panel > :not(.link-drop-list)`（`reduce-motion` 那条同步改），进场动画不再把装最多 500 行的 `.link-drop-list` 当作一整层做 opacity + translateX 合成。
+- `src/components/LinkDrop/LinkDropPanel.tsx`：列表行抽成模块级 `const LinkDropRow = memo(...)`，`openItem` / `copyItem` / `removeRow` 全部 `useCallback`，未变的行不再跟着重渲染；扩展探测（`extensionStatus` → 必要时 `extensionPrepare` 把扩展文件铺到磁盘 → 再 `extensionStatus`）与 `policyStatus`（读 `ExtensionInstallForcelist` 注册表）从「打开时同步 await」挪进 `whenIdle()`，优先 `requestIdleCallback(…, { timeout: 700 })`，退化 `setTimeout(60)`，进场动画不再和磁盘 IO / 注册表读抢主线程。
+- 0.1.281 已被滑块改动（`src/index.css:583-640`）占用，本次 link drop 修复顺延到 0.1.282。
+- 四处版本号同步到 0.1.282。
+## V281 — 滑块滑动更跟手：蓝色填充画到 track 上，两端变真圆头
+
+- 蓝色进度色带从 `input[type=range]` 自身挪到 `::-webkit-slider-runnable-track` 上（`src/index.css:615-635`）。改前色带画在 24px 高的 input 上，只能吃到约 0.87px 的圆角收缩，两端看起来是直角（实测左端内缩 −0.33px，等于干脆没裁到）；track 自带 `border-radius: 999px`，9px 高的色带现在被裁成真正的半圆头（实测在 3.2px 高度处内缩 2.67px，与 4.5px 半径半圆的理论值 2.66px 吻合）。
+- 填充断点改按 thumb 圆心轨迹换算：新增 `--range-thumb-size: 19px` 与 `--range-fill-edge: calc((var(--range-thumb-size) / 2) + ((100% - var(--range-thumb-size)) * var(--range-ratio, 0)))`。改前按 input 全宽百分比算，而圆点圆心只从 9.5px 走到 width − 9.5px，交界与圆点最多错开约 10%，拖动时像填充追不上圆点；现在两者偏差 ≤1px（多为 0），填充与圆点左缘间隙 0.33px，没有断口。
+- `src/hooks/useThemedFormControls.ts` 的 `updateRangeProgress` 追加写 `--range-ratio`（progress / 100），并监听 pointerdown / pointerup / pointercancel（capture）给滑块加删 `dataset.rangeDragging`。
+- 新增 `@property --range-progress` 与 `@property --range-ratio`（`src/index.css:583-593`）——自定义属性注册成 `<percentage>` / `<number>` 之后才能补间；track 上 `transition: --range-progress 150ms cubic-bezier(.32,0,.21,1)`，点轨道跳值时填充是滑过去而不是瞬移。
+- 拖动中走 `input[type="range"][data-range-dragging]::-webkit-slider-runnable-track { transition: none }`（`src/index.css:637-640`），避免补间让填充落后于手指。
+- thumb 重做成 19×19、`margin-top: -6px`、3px `var(--panel)` 描边环 + accent 双环 box-shadow；hover `scale(1.08)`、按下 `scale(1.14)`、focus-visible 3px 环、disabled `opacity .45 / saturate(.45)`；`prefers-reduced-motion` 与 `.settings-reduce-motion` 下关掉补间。
+- 覆盖范围：SettingsPanel 的「项目名称每行换行字数」（就是截图里那个 12 字）、字体缩放、设置页字号三个滑块共用同一套样式；Firefox 侧 `::-moz-*` 段未动（本身已是圆头药丸），ImageBrowserPanel 的独立覆盖未动。
+- 实测方法：headless Edge（`--force-device-scale-factor=3`）渲染改前/改后两版对照页，Pillow 量像素，产物在 `tmp/slider-check/`（`harness.html`、`harness-old.html`、`measure.py`、`compare.png`）。
+- 四处版本号同步到 0.1.281。
+
+---
+
+## V280 — 收掉 staticlib/cdylib，release 构建不再堆 626 MB 的 .lib
+
+- `src-tauri/Cargo.toml:10` 的 `crate-type` 由 `["staticlib", "cdylib", "rlib"]` 改为 `["rlib"]`。`staticlib` / `cdylib` 只有 iOS / Android 移动端链接才用得到，Windows 桌面每次 `tauri build` 都会额外产出一份 626 MB 的 `shortcut_launcher_lib.lib` 落到 `target/release/build/shortcut-launcher/<hash>/out/`，而 cargo 从不清理旧的 hash 目录——实测攒了 222 个，合计 83.7 GB（占 `target/release` 101.8 GB 的八成，`src-tauri/target` 合计 139.8 GB）。
+- 只留 `rlib` 后构建行为不变：`src-tauri/src/main.rs` 调的是 `shortcut_launcher_lib::ensure_medium_integrity_before_run()` 与 `run()` 的 Rust 静态链接路径，不依赖任何 C ABI 产物。
+- 清掉 `target/release/build/shortcut-launcher` 下除最新一份以外的全部旧 hash 目录（保留一份给增量编译），回收约 82 GB。`target/release/bundle`（安装包产物）与 `target/release/shortcut-launcher.exe` 未动。
+- 四处版本号同步到 0.1.280。
+
+## V279 — 命令行补齐 GUI 有、CLI 缺的三件事：建树、改嵌套设置、链接
+
+- `item add` / `item add-many` 新增 `--create`：缺失的父目录（group）或子目录（directory）自动建出来——组先建并自带「常用」再按名字加目录，一条命令就能建出三层。不带 `--create` 时报错文案末尾提示改用 `--create`（`core/catalog.py` 新增 `DEFAULT_GROUP_NAME = "我的捷径"` 之外的分支：`ensure_scope()` 负责解析或新建）。
+- `project set` 支持点路径：`project set display.gridColumns 6` 只改这一个嵌套字段，同键其它字段（`viewMode` 等）原样保留；不带点仍是整键覆盖，对象键可加 `--merge`。键里存的不是对象时报 `Key '<head>' holds a <type>, not an object; set '<head>' without a dot path to replace it`。
+- 新增 `core/links.py`：把 `src/lib/directoryLinks.ts` 的链接语义移植到 CLI。链接不是运行时去读另一份配置，而是把源内容物化成镜像（id 带 `linkdir:` / `linkitem:` 前缀），手工加进链接的条目在 re-sync 后仍然保留。
+- 新增 `group link` / `directory link` / `project sync`：`--name` 同时写 `linkNameOverride`，GUI 下次同步会保留这个标签；源必须是 normal/notes/all/startMenu/mapped/html 目录，不能是另一个链接；`project sync` 输出 `changed` / `updated` / `unresolved`，幂等且总是 exit 0。
+- 修 `project validate`：`kind="link"` 的目录天生持有镜像条目，原来那条「非 normal 目录不许有 items」会把任何链接误报成 `non-normal directory '<name>' holds items`；现在只对 normal/link 之外的 kind 报错。
+- 测试：新增 `tests/test_links.py` 38 条（镜像 id 语法、镜像辅助、目录/组链接、物化原因码、`apply_links`、`--create`、点路径、CLI 接线），全套从 119 增到 157 passed。文档：`README.md` / `skills/SKILL.md` 补 `--create`、点路径与 Mirrored links 段，`tests/TEST.md` 加 Links 行；四处版本号同步到 0.1.279。
+
+## V278 — CLI 能收集「插件」（link-drop 浏览器扩展）的信息
+
+- `agent-harness` 新增 `core/plugin.py`：把 `src-tauri/src/extension_install.rs` 的状态判定用 Python 复刻成只读采集器——源目录（`src-tauri/link-drop-extension`）、已铺开副本（`%USERPROFILE%\AppData\LocalLow\com.yue.launcher\link-drop-extension`）、Chrome 是否安装、`ExtensionInstallForcelist` 企业策略现状。
+- 新增 `plugin` 命令组 10 个子命令：`list` / `info`（`--files` 带每个文件 sha256）/ `status`（GUI `ExtensionStatus` 的字段原样）/ `manifest`（`--raw` 出不摘取的 JSON）/ `files` / `diff`（源 vs 已铺开：新增、多余、内容不同）/ `paths` / `chrome` / `policy` / `health`，全部支持 `--json`。
+- `plugin health` 按依赖顺序走六项检查：`source` / `staged` / `version` / `files` 是 required，`chrome` / `policy` 是 advisory；required 不过就 `exit 1`，可直接当脚本闸门用。
+- 目录搜索顺序与 Rust 一致：`--source` → `$YUE_LAUNCHER_EXTENSION_SRC` → 从工作目录逐级向上找 `src-tauri/link-drop-extension`；铺开目录用 `$YUE_LAUNCHER_DATA_DIR` 覆盖，`--no-create` 全程只读。CLI 不铺副本、不写注册表、不起 Chrome，写入仍然只在 GUI 里做。
+- 实测本机：源 0.2.1 与已铺开 0.2.1 一致，18 个文件 / 517786 字节，`diff` 全同，Chrome 已装、6 个 profile，策略未写（未纳管机器丢非商店条目），`health` 四项 required 全过。
+- 测试：新增 `tests/test_plugin.py` 46 条（在临时目录里造假的扩展树，不碰真实机器），全套从 73 增到 119 passed。
+- 文档：`README.md` / `skills/SKILL.md` 加 `plugin` 段与两个环境变量，`tests/TEST.md` 更新用例表。四处版本号同步到 0.1.278。
+
+## V277 — 给 Yue Launcher 加一套 agent 可用的命令行（agent-harness）
+
+- 新增 `agent-harness/`：按 CLI-Anything 方法论生成的 Python 包 `cli-anything-yue-launcher`，命令行名 `yue-launcher`，可直接读写启动器那份 JSON 配置，不用开 GUI。
+- 命令组：`project`（init / info / path / check / keys / get / set / validate）、`group`、`directory`、`item`（add / add-many / show / update / delete / move / reorder / sort / pin / find）、`launch`（item / directory，带 `--dry-run`）、`export`（config / group / import-group / markdown / html）、`app`、`repl`。全局 `--project/-p`、`--json` 可写在子命令之后。
+- 配置定位顺序：`-p` → `$YUE_LAUNCHER_CONFIG` → 当前目录 `yue-launcher-config.json`；写盘走 Windows 文件锁 + 锁内 truncate + UTF-8 两空格缩进，未知键原样保留，新版本 GUI 写的字段不会被 CLI 抹掉。
+- 类型自动推断：`http(s)://` → url，`shell:/cmd:/pwsh:/command:` → command，目录 → folder，其余 → file；id 与前端 `src/lib/id.ts:1-3` 的 `makeId` 同构（`<prefix>_<base36 ms>_<8 chars>`）。
+- `launch` 真走 Windows ShellExecute（`os.startfile`，命令走 `cmd.exe /c` 且不弹窗），目标不存在直接报错；`text` 类型没有启动动作。
+- 测试：`agent-harness/cli_anything/yuelauncher/tests/` 下 57 个单元测试 + 16 个端到端测试，`CLI_ANYTHING_FORCE_INSTALLED=1` 时全部走已安装的 console script，实测 73 passed。
+- 文档：`agent-harness/YUELAUNCHER.md`（项目分析 + SOP）、`cli_anything/yuelauncher/README.md`、`skills/SKILL.md`、`tests/TEST.md`、`examples/`。四处版本号同步到 0.1.277。
+
+## V276 — 全局搜索可以在「列表 / 宫格」两种视图之间切换
+
+- 输入框右上角多一个视图按钮（和「全配置」「便签正文」同一排），点一下在列表与宫格之间切换：按钮上显示的是**切过去的那个视图**，图标同步换（列表时显示宫格图标，宫格里显示列表图标），当前状态用 `aria-pressed` 表达。
+- 宫格视图：结果铺成多行多列的格子，`repeat(auto-fill, minmax(146px, 1fr))` 自动分列，图标在上、名字在下（最多两行），父目录 / 子目录收成一行小字，长路径在格子里隐藏以保证整齐；「打开 / 执行」「复制」「转跳」三个按钮收到名字下面居中，尺寸缩一号。窄屏那段两列布局会被宫格规则盖掉，不会挤出第二列。
+- 选择会记住：写进跟「全配置」「便签正文」同一份 localStorage（`resultView: 'list' | 'grid'`），关面板、重启程序都保持；旧配置里没有这个键就读成列表，手改成别的值也回列表。
+- 只改排版，不动搜索、排序、执行与定位逻辑；列表视图与 V275 完全一致。
+- 改动落点：`src/lib/globalSearchScope.ts` 加视图字段与归一化、`GlobalSearchModal.tsx` 加切换按钮与 `is-grid` 容器类、`GlobalSearchModal.css` 末尾加宫格样式段、`GlobalSearch.tsx` 接状态与落盘。四处版本号同步到 0.1.276。
+
+- 每条项目类结果（项目 / 父目录 / 子目录 / 便签）右侧多两个小按钮，排在原来的「打开 / 执行」前面：
+  - **复制**：项目复制路径（文本框项目复制正文）、便签复制正文、父目录 / 子目录没有可复制的路径就复制名字。复制完按钮短暂变成对勾，面板不关，可以连着复制好几条。
+  - **转跳**：一步跳到这条结果所在的位置 —— 配置 → 父目录 → 子目录 → 项目。跨配置的条目会先切到那个配置再定位；不管设置里 Enter 动作配成「打开」还是「定位」，这个按钮都只做定位。
+- 设置项、命令、主题、字体这类没有树位置的条目不出这两个按钮，避免点了没反应。
+- 新增 `src/lib/commandPalette.ts` 的 `getPaletteEntryCopyText` / `canCopyPaletteEntry` / `canLocatePaletteEntry`；`GlobalSearchModal.tsx` 加按钮与复制反馈，`GlobalSearch.tsx` 接 `copyEntry`（走 `writeTextToClipboard`）和 `locateEntry`（复用 `ensureProfileActive` + `locate`）。按钮样式在 `GlobalSearchModal.css`。四处版本号同步到 0.1.275。
 
 - 新增第四种卡片形态「文件夹框」：`type` 为 folder 的项目，卡片不再只画一个文件夹图标，而是把文件夹里的东西直接摊在框里（标题条 + 可滚动列表）。没设过这个字段的项目一切照旧，布局不受影响。
 - 两种列法：只看子文件夹（默认，当作进入下一层的入口）/ 文件加子文件夹一起列。右键菜单可以在两种之间切，也可以还原成普通图标卡片。

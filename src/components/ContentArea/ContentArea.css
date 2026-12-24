@@ -28,6 +28,18 @@
   inset: auto !important;
 }
 
+/* v286: 自动填充空位 —— 每张卡片的 left/top 由 `packCardRects` 算好写成行内样式，
+   网格本身不再参与排版，只留一个算出来的总高度把滚动条撑对。 */
+.items-grid.packed-grid {
+  display: block;
+}
+
+.items-grid.packed-grid > .item-card {
+  margin: 0;
+  /* 绝对定位的卡片不该再受 flex 的收缩/拉伸规则影响。 */
+  flex: none;
+}
+
 /* v156: 同色相邻项目成组框 —— 与顶部「同色相邻父目录」成组框（v138）同一套画法。
    框本身完全不吃事件，点击/右键/拖动照旧穿透到下面的卡片。 */
 .item-color-clusters {

@@ -27,34 +27,46 @@ function installMemoryStorage(): void {
   } as Storage);
 }
 
-describe('global search scope filters (V234)', () => {
+const OFF = { allProfiles: false, notesOnly: false, resultView: 'list' as const };
+
+describe('global search scope filters (V234 / V276)', () => {
   beforeEach(() => installMemoryStorage());
   afterEach(() => useStorage(undefined));
 
-  it('defaults to both switches off', () => {
+  it('defaults to both switches off and the list view', () => {
     expect(readGlobalSearchScopeFilters()).toEqual(defaultGlobalSearchScopeFilters());
-    expect(defaultGlobalSearchScopeFilters()).toEqual({ allProfiles: false, notesOnly: false });
+    expect(defaultGlobalSearchScopeFilters()).toEqual(OFF);
   });
 
   it('remembers the switches across reads', () => {
     writeGlobalSearchScopeFilters({ allProfiles: true });
-    expect(readGlobalSearchScopeFilters()).toEqual({ allProfiles: true, notesOnly: false });
+    expect(readGlobalSearchScopeFilters()).toEqual({ allProfiles: true, notesOnly: false, resultView: 'list' });
     writeGlobalSearchScopeFilters({ notesOnly: true });
-    expect(readGlobalSearchScopeFilters()).toEqual({ allProfiles: true, notesOnly: true });
+    expect(readGlobalSearchScopeFilters()).toEqual({ allProfiles: true, notesOnly: true, resultView: 'list' });
     writeGlobalSearchScopeFilters({ allProfiles: false });
-    expect(readGlobalSearchScopeFilters()).toEqual({ allProfiles: false, notesOnly: true });
+    expect(readGlobalSearchScopeFilters()).toEqual({ allProfiles: false, notesOnly: true, resultView: 'list' });
+  });
+
+  it('remembers the grid view without touching the two switches', () => {
+    writeGlobalSearchScopeFilters({ resultView: 'grid' });
+    expect(readGlobalSearchScopeFilters()).toEqual({ allProfiles: false, notesOnly: false, resultView: 'grid' });
+    writeGlobalSearchScopeFilters({ allProfiles: true });
+    expect(readGlobalSearchScopeFilters()).toEqual({ allProfiles: true, notesOnly: false, resultView: 'grid' });
+    writeGlobalSearchScopeFilters({ resultView: 'list' });
+    expect(readGlobalSearchScopeFilters()).toEqual({ allProfiles: true, notesOnly: false, resultView: 'list' });
   });
 
   it('ignores corrupt stored JSON instead of throwing', () => {
     useStorage(localStorage);
     localStorage.setItem(GLOBAL_SEARCH_SCOPE_STORAGE_KEY, '{not json');
-    expect(readGlobalSearchScopeFilters()).toEqual({ allProfiles: false, notesOnly: false });
+    expect(readGlobalSearchScopeFilters()).toEqual(OFF);
   });
 
-  it('coerces non-boolean values to off', () => {
+  it('coerces non-boolean values to off and unknown views back to list', () => {
     expect(normalizeGlobalSearchScopeFilters({ allProfiles: 'yes' as never, notesOnly: 1 as never }))
-      .toEqual({ allProfiles: false, notesOnly: false });
-    expect(normalizeGlobalSearchScopeFilters(null)).toEqual({ allProfiles: false, notesOnly: false });
+      .toEqual(OFF);
+    expect(normalizeGlobalSearchScopeFilters(null)).toEqual(OFF);
+    expect(normalizeGlobalSearchScopeFilters({ resultView: 'cards' as never })).toEqual(OFF);
   });
 
   it('survives a disabled storage backend', () => {
@@ -63,7 +75,7 @@ describe('global search scope filters (V234)', () => {
       setItem: () => { throw new Error('blocked'); },
     } as unknown as Storage;
     useStorage(broken);
-    expect(readGlobalSearchScopeFilters()).toEqual({ allProfiles: false, notesOnly: false });
-    expect(writeGlobalSearchScopeFilters({ allProfiles: true })).toEqual({ allProfiles: true, notesOnly: false });
+    expect(readGlobalSearchScopeFilters()).toEqual(OFF);
+    expect(writeGlobalSearchScopeFilters({ allProfiles: true })).toEqual({ allProfiles: true, notesOnly: false, resultView: 'list' });
   });
 });

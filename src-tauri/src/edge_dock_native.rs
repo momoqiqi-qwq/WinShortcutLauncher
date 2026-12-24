@@ -165,6 +165,19 @@ fn rect_gap(rect: SimpleRect, x: i32, y: i32) -> i32 {
   dx.max(dy)
 }
 
+/// v284: 指针是否已经越过屏幕中线、进到贴着隐藏边的那半边。
+/// 只量垂直于隐藏边的那根轴——藏在左边看 x 有没有过中线、藏在右边同理，藏在上/下边就看 y。
+/// 隐藏边自己那根轴上没有"一半"可言，所以不参与判断。
+#[cfg(target_os = "windows")]
+fn crossed_midline(edge: Edge, rect: SimpleRect, x: i32, y: i32) -> bool {
+  match edge {
+    Edge::Left => x <= rect.x + rect.w / 2,
+    Edge::Right => x >= rect.x + rect.w / 2,
+    Edge::Top => y <= rect.y + rect.h / 2,
+    Edge::Bottom => y >= rect.y + rect.h / 2,
+  }
+}
+
 #[cfg(target_os = "windows")]
 fn foreground_rect() -> Option<SimpleRect> {
   let hwnd = unsafe { GetForegroundWindow() };
@@ -1267,10 +1280,22 @@ fn native_loop(config: Arc<Mutex<NativeEdgeOptions>>) {
     // 外来对象朝面板走来：只要指针离隐藏位置足够近就先滑出来，松手刚好落进网格。
     // 三个排除条件保证它不会被误触：移动过一小段（不是单击）、拖动源窗口几何没变
     // （拖动窗口本身会让窗口跟着走）、指针已经离开源窗口（排除在浏览器页面里拖图片换标签）。
+    // v284: 再加一道"拖过界面一半"——指针必须先越过屏幕中线、进到贴着隐藏边的那半边，才算
+    // 朝着面板走来；它和原来的 DRAG_APPROACH_PX 接近判定是"与"关系，两道都满足才弹出来。
     let drag_target = if cfg.reveal_on_external_drag {
       match &mode {
         Mode::Hidden { strip_rect, .. } => Some(*strip_rect),
         Mode::AutoHidden { restore_rect, .. } => Some(*restore_rect),
+        _ => None,
+      }
+    } else {
+      None
+    };
+    // 中线拿哪种矩形量都行：Hidden 的 main_rect 和 AutoHidden 的 restore_rect 都是整个主窗口。
+    let drag_midline = if cfg.reveal_on_external_drag {
+      match &mode {
+        Mode::Hidden { edge, main_rect, .. } => Some((*edge, *main_rect)),
+        Mode::AutoHidden { edge, restore_rect, .. } => Some((*edge, *restore_rect)),
         _ => None,
       }
     } else {
@@ -1309,7 +1334,9 @@ fn native_loop(config: Arc<Mutex<NativeEdgeOptions>>) {
           };
           let away_from_source = probe.source.map_or(true, |r| !r.contains(cx, cy));
           let near_panel = rect_gap(target, cx, cy) <= DRAG_APPROACH_PX;
-          if moved && source_stable && away_from_source && near_panel {
+          let past_midline =
+            drag_midline.map_or(true, |(edge, rect)| crossed_midline(edge, rect, cx, cy));
+          if moved && source_stable && away_from_source && near_panel && past_midline {
             probe.fired = true;
             drag_pending = true;
             edge_log(&format!("drag approach at ({cx}, {cy}) -> reveal panel"));

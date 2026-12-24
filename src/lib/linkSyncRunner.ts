@@ -79,6 +79,11 @@ export async function syncDirectoryLinks(): Promise<LinkSyncOutcome> {
         const loaded = await loadProfileGroups(profileId);
         if (loaded) resolved.set(profileId, loaded);
       }));
+      // A switch or edit while reading linked profiles invalidates the entire tree.
+      if (groups !== useAppStore.getState().groups || activeProfileId !== (getActiveConfigProfileId() ?? '')) {
+        rerunRequested = true;
+        continue;
+      }
       const resolveGroups = (profileId: string) => (
         !profileId || profileId === activeProfileId ? groups : resolved.get(profileId)
       );

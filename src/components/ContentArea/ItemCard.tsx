@@ -1,12 +1,11 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent } from 'react';
-import { convertFileSrc } from '@tauri-apps/api/core';
-import { Folder, Link2, TerminalSquare, FileIcon, Pin, Type } from 'lucide-react';
+import { Folder, Link2, TerminalSquare, FileIcon, ImageOff, FolderSearch, RefreshCw, Pin, Trash2, Type } from 'lucide-react';
 import { useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import type { BehaviorSettings, DisplaySettings, ImageCardSize, ShortcutItem } from '../../types';
 import { useAppStore } from '../../stores/appStore';
 import { chooseIconResolveCommand, getCachedIcon, isDirectImageSource, resolveIconDataUrl, type IconResolveCommand } from '../../lib/iconCache';
-import { allowImagePreview, clampImageCardSize, layoutImageCrop, resolveImageCardSize, resolveImageCardZoom, resolveImageCrop, stepImageCardZoom } from '../../lib/imageCard';
+import { clampImageCardSize, layoutImageCrop, resolveImageCardSize, resolveImageCardZoom, resolveImageCrop, stepImageCardZoom } from '../../lib/imageCard';
 import { clampTextBoxSize, resolveTextBox, textBoxDisplayName } from '../../lib/textBox';
 // v272: 文件夹框卡片 —— type 为 folder 时把卡片展开成一个列出子项的框，边框可拖拽改大小。
 import { clampFolderFrameSize, listFolderFrameEntries, resolveFolderFrame } from '../../lib/folderFrame';
@@ -15,19 +14,23 @@ import type { MappedEntry } from '../../lib/mappedFolder';
 import { maskPresentationText } from '../../lib/presentationMode';
 import type { IconResolveMode, TransferStationSettings } from '../../utils/v16Types';
 import { transferStationFolderDropProps } from './ItemCard.drop-patch';
-import { uiAlert } from '../../lib/uiDialog';
+import { uiAlert, uiConfirm } from '../../lib/uiDialog';
 import { buildItemTooltip } from '../../lib/itemExperience';
 import { getItemCopyPayload, getItemInteractionHint, resolveItemClickAction, type ResolvedItemClickAction } from '../../lib/itemClickActions';
 import { writeTextToClipboard } from '../../lib/clipboardText';
 import { getSystemDoubleClickTimeMs, primeSystemDoubleClickTime } from '../../lib/doubleClickTiming';
 import { showLauncherNotice } from '../../lib/notify';
-import { launchHtmlPage, launchShortcutItem } from '../../lib/launchShortcut';
+import { launchHtmlPage, launchShortcutItem, launchTextLink } from '../../lib/launchShortcut';
+import { canRelocate, ensureShortcutTarget, relocateShortcut, SHORTCUT_RELOAD_EVENT } from '../../lib/shortcutRecovery';
+import { isMirroredItemId } from '../../lib/directoryLinks';
+import { isFolderMirrorItemId } from '../../lib/folderMirror';
 // v199: 双击图片卡片 → 启动器内放大预览（可缩放、可框选复制图中文字）。
 import { openImagePreview, updateImagePreviewEntries } from '../../stores/imageViewerStore';
 import { collectDirectoryPreviews, previewableItemsOfDirectory, toPreviewSrc } from '../../lib/imagePreview';
 import { trackActivePointerReset } from '../../lib/pointerResetHub';
 import { RichTextEditor } from '../RichTextEditor';
 import { readRichText, renderRichText, type RichTextValue } from '../../lib/richText';
+import { shouldOpenTextLink } from '../../lib/textLink';
 
 interface ItemCardProps {
   item: ShortcutItem;
@@ -37,6 +40,11 @@ interface ItemCardProps {
   transferStation: TransferStationSettings;
   /** v148: 相邻组合后的实际渲染色（independent 模式下就是 item.color）。 */
   frameColor?: string;
+  /**
+   * v286: 「自动填充空位」模式下由网格算出来的绝对坐标。
+   * 只有开了自动填充才有值；没有时卡片照旧参与 flex 布局。
+   */
+  positionStyle?: CSSProperties;
   onContextMenu: (itemId: string, x: number, y: number) => void;
 }
 
@@ -93,7 +101,61 @@ function FallbackIcon({ type, size }: { type: ShortcutItem['type']; size: number
   return <FileIcon size={size} />;
 }
 
-function ItemCardComponent({ item, selected, display, behavior, transferStation, frameColor, onContextMenu }: ItemCardProps) {
+function CardLoadError({ item, message, retry, multiSelect }: {
+  item: ShortcutItem; message: string; retry: () => void; multiSelect: boolean;
+}) {
+  const [picking, setPicking] = useState(false);
+  const linked = isMirroredItemId(item.id);
+  const canDelete = item.imageSize && !linked && !isFolderMirrorItemId(item.id);
+  useEffect(() => {
+    function refresh(event: Event) {
+      if ((event as CustomEvent<string>).detail === item.id) retry();
+    }
+    window.addEventListener(SHORTCUT_RELOAD_EVENT, refresh);
+    return () => window.removeEventListener(SHORTCUT_RELOAD_EVENT, refresh);
+  }, [item.id, retry]);
+
+  async function locate() {
+    setPicking(true);
+    await relocateShortcut(item);
+    setPicking(false);
+  }
+
+  async function deleteCard() {
+    if (useAppStore.getState().experience.confirmDeleteItems) {
+      const confirmed = await uiConfirm('只从启动器移除这张卡片，不会删除原图或独立副本。', `删除「${item.name}」？`, '删除卡片');
+      if (!confirmed) return;
+    }
+    const state = useAppStore.getState();
+    if (state.getItemById(item.id) !== item) {
+      showLauncherNotice('卡片已变更，未删除。');
+      return;
+    }
+    state.deleteItemsByIds([item.id]);
+    showLauncherNotice(`已删除卡片「${item.name}」`);
+  }
+
+  return (
+    <div className="card-load-error">
+      {item.imageSize ? <ImageOff size={25} aria-hidden /> : <FolderSearch size={25} aria-hidden />}
+      <span>{linked ? '请在源目录中重新定位' : message}</span>
+      {!multiSelect && (
+        <div className="card-recovery-actions"
+          onPointerDown={(event) => event.stopPropagation()}
+          onPointerUp={(event) => event.stopPropagation()}
+          onClick={(event) => event.stopPropagation()}
+          onDoubleClick={(event) => event.stopPropagation()}
+          onKeyDown={(event) => event.stopPropagation()}>
+          <button type="button" onClick={retry} disabled={picking} aria-label="重试" title="重新读取原路径"><RefreshCw size={14} /><span>重试</span></button>
+          {canRelocate(item) && <button type="button" className="card-recovery-locate" onClick={() => void locate()} disabled={picking} aria-label="重新定位" title="选择新位置，保留卡片设置"><FolderSearch size={15} /><span>重新定位</span></button>}
+          {canDelete && <button type="button" className="card-recovery-delete" onClick={() => void deleteCard()} disabled={picking} aria-label="删除" title="仅删除这张卡片，不删除图片文件"><Trash2 size={14} /><span>删除</span></button>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ItemCardComponent({ item, selected, display, behavior, transferStation, frameColor, positionStyle, onContextMenu }: ItemCardProps) {
   const selectItem = useAppStore((state) => state.selectItem);
   const selectItemRange = useAppStore((state) => state.selectItemRange);
   const setItemSelectionAnchor = useAppStore((state) => state.setItemSelectionAnchor);
@@ -122,6 +184,9 @@ function ItemCardComponent({ item, selected, display, behavior, transferStation,
   const isFolderFrame = folderFrame !== null;
   const updateItem = useAppStore((state) => state.updateItem);
   const [imageSrc, setImageSrc] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState('');
+  const [reload, setReload] = useState(0);
+  const retry = useCallback(() => setReload((count) => count + 1), []);
   // 拖拽过程中的临时尺寸（图片和文本框共用，松手才落盘）。
   const [liveCardSize, setLiveCardSize] = useState<ImageCardSize | null>(null);
   const liveCardSizeRef = useRef<ImageCardSize | null>(null);
@@ -253,34 +318,27 @@ function ItemCardComponent({ item, selected, display, behavior, transferStation,
     };
   }, [iconTarget, iconVisible, isImageCard, isTextBox, isFolderFrame]);
 
-  // v188: 图片本体走 asset 协议（convertFileSrc）直接给 <img>，不套 base64，
-  // 大图也不会吃内存。读之前必须先把这张图加进协议作用域，否则是空图。
   useEffect(() => {
-    if (!isImageCard) {
-      setImageSrc(null);
-      return;
-    }
+    setLoadError('');
+    setImageSrc(null);
+    if (!isImageCard) return;
     const path = safeTrim(item.path);
     if (!path) {
-      setImageSrc(null);
-      return;
-    }
-    if (isDirectImageSource(path)) {
-      setImageSrc(path);
+      setLoadError('缺少图片路径');
       return;
     }
     let cancelled = false;
-    allowImagePreview(path)
-      .then(() => {
-        if (!cancelled) setImageSrc(convertFileSrc(path));
+    toPreviewSrc(path)
+      .then((src) => {
+        if (!cancelled) setImageSrc(src);
       })
       .catch(() => {
-        if (!cancelled) setImageSrc(null);
+        if (!cancelled) setLoadError('无法访问原图');
       });
     return () => {
       cancelled = true;
     };
-  }, [isImageCard, item.path]);
+  }, [isImageCard, isFolderFrame, item.path, reload]);
 
   // 落盘之后（item.imageSize / item.textBox / item.folderFrame 变了）就丢掉拖拽过程中的临时尺寸，改用真实值。
   useEffect(() => {
@@ -304,18 +362,19 @@ function ItemCardComponent({ item, selected, display, behavior, transferStation,
       return;
     }
     let cancelled = false;
+    setLoadError('');
     setFolderEntries(null);
     listFolderFrameEntries(item.path, folderFrame.mode)
       .then((entries) => {
         if (!cancelled) setFolderEntries(entries);
       })
       .catch(() => {
-        if (!cancelled) setFolderEntries([]);
+        if (!cancelled) setLoadError('无法读取文件夹');
       });
     return () => {
       cancelled = true;
     };
-  }, [isFolderFrame, item.path, folderFrame?.mode]);
+  }, [isFolderFrame, item.path, folderFrame?.mode, reload]);
 
   // v198: 图片缩放 —— 手势只改框里的图片，卡片的宽高（imageSize）一点不动。
   const savedImageZoom = isImageCard ? resolveImageCardZoom(item) : 1;
@@ -510,7 +569,9 @@ function ItemCardComponent({ item, selected, display, behavior, transferStation,
     // v147: 项目自定义颜色通过 CSS 变量注入，由 ItemCard.css 画成彩色框。
     // v148: frameColor 已经是「相邻组合」算完的最终颜色。
     ...(frameColor ? { '--item-accent': frameColor } : {}),
-    ...(effectiveCardSize ? { width: `${effectiveCardSize.width}px`, height: `${effectiveCardSize.height}px` } : {})
+    ...(effectiveCardSize ? { width: `${effectiveCardSize.width}px`, height: `${effectiveCardSize.height}px` } : {}),
+    // v286: 自动填充模式下的绝对坐标；放最后，保证 left/top 不会被上面的规则覆盖。
+    ...positionStyle
   } as CSSProperties;
 
   /** v188/v193: 手柄按下 —— 必须抢在卡片自己的 pointerdown 之前拦下来。 */
@@ -557,6 +618,16 @@ function ItemCardComponent({ item, selected, display, behavior, transferStation,
       void uiAlert(`启动失败：${String(error)}`);
     } finally {
       launchLockRef.current.pending = false;
+    }
+  }
+
+  /** v290: Ctrl+点击文本框里的链接 —— 直接交给系统 / 指定浏览器打开，不走卡片复制。 */
+  async function openTextLink(href: string) {
+    try {
+      await launchTextLink(href, item);
+    } catch (error) {
+      console.error('open text link failed', error);
+      void uiAlert(`打开链接失败：${String(error)}`);
     }
   }
 
@@ -621,6 +692,11 @@ function ItemCardComponent({ item, selected, display, behavior, transferStation,
     const path = safeTrim(item.path);
     if (!path) return;
     try {
+      if (!await ensureShortcutTarget(item)) {
+        retry();
+        return;
+      }
+      if (loadError) retry();
       openImagePreview({ src: await toPreviewSrc(path), path, name: item.name || '图片', itemId: item.id, crop: resolveImageCrop(item) ?? undefined });
       // 同目录其它图片稍后补进列表，就能用 ← / → 翻着看
       const directory = useAppStore.getState().getActiveDirectory();
@@ -815,7 +891,7 @@ function ItemCardComponent({ item, selected, display, behavior, transferStation,
 
     // 当单击和双击都配置了动作时，等待 Windows 当前的双击时间。
     // 这样双击不会先执行一次单击复制，再覆盖成双击复制。
-    if (doubleClickAction !== 'none') {
+    if (doubleClickAction !== 'none' || isImageCard) {
       scheduleSingleAction(singleClickAction);
       return;
     }
@@ -939,8 +1015,24 @@ function ItemCardComponent({ item, selected, display, behavior, transferStation,
           value={presentationMode ? { text: maskPresentationText(textBox.text) } : textBox}
           style={{ fontSize: textBox.fontSize ?? 15, textAlign: textBox.align ?? 'left' }}
           editable={textEditing && !presentationMode}
-          onPointerDown={(event) => { if (textEditing) event.stopPropagation(); }}
+          onPointerDown={(event) => {
+            const href = shouldOpenTextLink(event);
+            if (href) {
+              // 在卡片 pointerdown（会 setPointerCapture 并接管点击）之前拦住：
+              // 不启动排序/选择，也不让 WebView 自己跳转。
+              event.preventDefault();
+              event.stopPropagation();
+              void openTextLink(href);
+              return;
+            }
+            if (textEditing) event.stopPropagation();
+          }}
           onClick={(event) => {
+            if (shouldOpenTextLink(event)) {
+              event.preventDefault();
+              event.stopPropagation();
+              return;
+            }
             if ((event.target as HTMLElement).closest('a')) event.preventDefault();
             if (textEditing) event.stopPropagation();
           }}
@@ -963,7 +1055,7 @@ function ItemCardComponent({ item, selected, display, behavior, transferStation,
         <div className="item-edit-name">
           {isImageCard ? (
             <div className="item-icon item-image-box" ref={imageBoxRef}>
-              {imageSrc
+              {loadError ? <CardLoadError item={item} message={loadError} retry={retry} multiSelect={multiSelectMode} /> : imageSrc
                 ? (
                   <img
                     className={`item-image-photo ${effectiveImageZoom !== 1 && !imageCropLayout ? 'image-card-zoomed' : ''} ${imageCropLayout ? 'image-card-cropped' : ''}`}
@@ -993,19 +1085,21 @@ function ItemCardComponent({ item, selected, display, behavior, transferStation,
                         setImageNaturalSize({ width: naturalWidth, height: naturalHeight });
                       }
                     }}
-                    onError={() => setImageSrc(null)}
+                    onError={() => { setImageSrc(null); setLoadError('图片加载失败'); }}
                   />
                 )
-                : <FallbackIcon type={item.type} size={fallbackIconSize} />}
+                : null}
             </div>
-          ) : (
+          ) : isFolderFrame && loadError ? null : (
             <div className="item-icon">
               {resolvedIcon ? <img src={resolvedIcon} alt="" draggable={false} loading="lazy" decoding="async" /> : <FallbackIcon type={item.type} size={fallbackIconSize} />}
             </div>
           )}
           {isFolderFrame && folderFrame ? (
             <div className="folder-frame-body">
-              {folderEntries === null ? (
+              {loadError ? (
+                <CardLoadError item={item} message={loadError} retry={retry} multiSelect={multiSelectMode} />
+              ) : folderEntries === null ? (
                 <div className="folder-frame-hint">正在读取…</div>
               ) : folderEntries.length === 0 ? (
                 <div className="folder-frame-hint">{folderFrame.mode === 'folders' ? '没有子文件夹' : '这个文件夹是空的'}</div>
@@ -1060,6 +1154,8 @@ function areItemCardPropsEqual(previous: ItemCardProps, next: ItemCardProps) {
   return previous.item === next.item
     && previous.selected === next.selected
     && previous.frameColor === next.frameColor
+    && previous.positionStyle?.left === next.positionStyle?.left
+    && previous.positionStyle?.top === next.positionStyle?.top
     && previous.onContextMenu === next.onContextMenu
     && previous.transferStation.dragToShortcutFolders === next.transferStation.dragToShortcutFolders
     && previous.display.sortMode === next.display.sortMode

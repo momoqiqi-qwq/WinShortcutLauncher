@@ -8,23 +8,30 @@
  * 只存两个布尔值，读盘一律做布尔归一化 —— 旧值、手改的脏数据、存储被禁用都按默认（关）处理。
  */
 
+/** V276: 结果区两种排法 —— 一行一条的列表，铺成多行多列的宫格。 */
+export type GlobalSearchResultView = 'list' | 'grid';
+
 export interface GlobalSearchScopeFilters {
   /** 「全配置」开关：把其它配置里的父目录、子目录、便签和项目一起搜。 */
   allProfiles: boolean;
   /** 「便签正文」开关：只保留便签条目。 */
   notesOnly: boolean;
+  /** 结果视图：列表（默认）或宫格。 */
+  resultView: GlobalSearchResultView;
 }
 
 export const GLOBAL_SEARCH_SCOPE_STORAGE_KEY = 'yue-launcher-global-search-scope-v1';
 
 export function defaultGlobalSearchScopeFilters(): GlobalSearchScopeFilters {
-  return { allProfiles: false, notesOnly: false };
+  return { allProfiles: false, notesOnly: false, resultView: 'list' };
 }
 
 export function normalizeGlobalSearchScopeFilters(value?: Partial<GlobalSearchScopeFilters> | null): GlobalSearchScopeFilters {
   return {
     allProfiles: value?.allProfiles === true,
     notesOnly: value?.notesOnly === true,
+    // 只认 'grid'，其余（旧配置、手改的脏值）一律回列表。
+    resultView: value?.resultView === 'grid' ? 'grid' : 'list',
   };
 }
 

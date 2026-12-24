@@ -50,7 +50,7 @@ export function useGlobalShortcutRouter({
     }
 
     async function handleKeyDown(event: KeyboardEvent) {
-      if (event.defaultPrevented || useImageViewerStore.getState().open) return;
+      if (event.defaultPrevented || document.body.dataset.uiDialogOpen === 'true' || useImageViewerStore.getState().open) return;
       const state = useAppStore.getState();
       const shortcuts = state.shortcuts;
 

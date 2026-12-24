@@ -23,6 +23,12 @@ interface ItemColorClusterFramesProps {
   insertIndicatorRef?: RefObject<HTMLDivElement | null>;
   onClusterDrop?: (cluster: ColorFrameCluster, targetId: string, before: boolean) => void;
   onClusterDragChange?: (clusterId: string | null) => void;
+  /**
+   * v286: 组内补位（把同色组里的小卡片塞回本行的洞里）。
+   * 开了「自动填充空位」就整体重排了，这里必须关掉，否则两套定位会互相覆盖。
+   */
+  backfill?: boolean;
+  layoutKey?: unknown;
 }
 
 export function ItemColorClusterFrames({
@@ -33,10 +39,13 @@ export function ItemColorClusterFrames({
   insertIndicatorRef,
   onClusterDrop,
   onClusterDragChange,
+  backfill = true,
+  layoutKey,
 }: ItemColorClusterFramesProps) {
   return (
     <ColorClusterFrames
-      backfill
+      backfill={backfill}
+      layoutKey={layoutKey}
       clusters={clusters}
       containerRef={gridRef}
       itemSelector=".item-card[data-item-id]"

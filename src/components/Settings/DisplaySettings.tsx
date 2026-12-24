@@ -532,6 +532,19 @@ export function DisplaySettings({ requestedSection, onRequestedSectionHandled }:
         <SliderRow label="项目占位宽度" min={72} max={260} step={4} value={globalDisplay.itemWidth} unit="px" onChange={(value) => setGlobal({ itemWidth: value })} />
         <SliderRow label="项目占位高度" min={82} max={320} step={4} value={globalDisplay.itemHeight} unit="px" onChange={(value) => setGlobal({ itemHeight: value })} />
         <SliderRow label="项目间距" min={4} max={40} step={2} value={globalDisplay.gridGap} unit="px" onChange={(value) => setGlobal({ gridGap: value })} />
+        <label className="check-row" data-settings-target="auto-fill-grid" data-settings-focus="自动填充空位">
+          <input
+            type="checkbox"
+            checked={globalDisplay.autoFillGrid === true}
+            onChange={(event) => setGlobal({ autoFillGrid: event.target.checked })}
+          />
+          自动填充空位
+        </label>
+        <p className="settings-hint">
+          图片卡片、文字框、文件夹框大小不一，按行排时行尾和矮卡片下方会空出一大块放不下任何项目。
+          打开这个开关后，项目会按「能放下就往前塞」的方式重新摆放，把空白补上；
+          只改变摆放位置，自定义排序的顺序和编号一点不动，关掉立刻恢复原来的排法。
+        </p>
         <label className="check-row" data-settings-target="colorful-text" data-settings-focus="文字色彩点缀">
           <input
             type="checkbox"
@@ -948,6 +961,15 @@ export function DisplaySettings({ requestedSection, onRequestedSectionHandled }:
         <SliderRow label="当前目录占位宽度" min={72} max={260} step={4} value={localDisplay.itemWidth} unit="px" onChange={(value) => setLocal({ itemWidth: value })} />
         <SliderRow label="当前目录占位高度" min={82} max={320} step={4} value={localDisplay.itemHeight} unit="px" onChange={(value) => setLocal({ itemHeight: value })} />
         <SliderRow label="当前目录间距" min={4} max={40} step={2} value={localDisplay.gridGap} unit="px" onChange={(value) => setLocal({ gridGap: value })} />
+        <label className="check-row" data-settings-target="auto-fill-grid-local" data-settings-focus="当前目录自动填充空位">
+          <input
+            type="checkbox"
+            checked={localDisplay.autoFillGrid === true}
+            disabled={!activeDirectory}
+            onChange={(event) => setLocal({ autoFillGrid: event.target.checked })}
+          />
+          当前目录自动填充空位
+        </label>
         <div className="field-row">
           <label>当前目录查看方式</label>
           <div className="segmented">

@@ -4,6 +4,7 @@ import type { ShortcutItem } from '../types';
 import { useAppStore } from '../stores/appStore';
 import { showLauncherNotice } from './notify';
 import { resolveBrowserRoute } from './browserRouter';
+import { ensureShortcutTarget } from './shortcutRecovery';
 
 type AppSnapshot = ReturnType<typeof useAppStore.getState>;
 
@@ -19,7 +20,7 @@ async function applyAfterLaunch(state: AppSnapshot) {
 
 export async function launchShortcutItem(item: ShortcutItem, asAdmin = false) {
   // v193: 文本框没有可启动的目标，打开动作由卡片自己处理成「编辑文本」。
-  if (item.type === 'text') return;
+  if (item.type === 'text' || !await ensureShortcutTarget(item)) return false;
   const state = useAppStore.getState();
   const browserRoute = item.type === 'url'
     ? resolveBrowserRoute(item, state.groups, state.browserRouter)
@@ -39,6 +40,7 @@ export async function launchShortcutItem(item: ShortcutItem, asAdmin = false) {
   }
 
   await applyAfterLaunch(state);
+  return true;
 }
 
 /**
@@ -58,5 +60,28 @@ export async function launchHtmlPage(path: string) {
     specifiedProfileId: '',
     customBrowsers: state.browserRouter.customBrowsers,
   });
+  await applyAfterLaunch(state);
+}
+
+/**
+ * v290: 文本框卡片里的链接 —— Ctrl+点击时走和网址项目相同的 `launch_item`，
+ * 沿用项目 / 父目录 / 全局的浏览器打开方式与「启动后最小化 / 隐藏」设置；
+ * 它没有对应的 ShortcutItem 可记数，所以不记使用次数。
+ */
+export async function launchTextLink(url: string, routeItem?: ShortcutItem) {
+  const state = useAppStore.getState();
+  const browserRoute = routeItem ? resolveBrowserRoute(routeItem, state.groups, state.browserRouter) : null;
+  await invoke('launch_item', {
+    path: url,
+    asAdmin: false,
+    urlOpenMode: browserRoute?.mode ?? 'default',
+    specifiedBrowserId: browserRoute?.mode === 'specified' ? browserRoute.browserId ?? '' : '',
+    specifiedProfileId: browserRoute?.mode === 'specified' ? browserRoute.profileId ?? '' : '',
+    customBrowsers: state.browserRouter.customBrowsers,
+  });
+  if (state.experience.clearSelectionAfterLaunch) state.clearSelection();
+  if (state.experience.showLaunchNotice && state.experience.afterLaunchAction === 'keep') {
+    showLauncherNotice(`已打开链接：${url}`);
+  }
   await applyAfterLaunch(state);
 }

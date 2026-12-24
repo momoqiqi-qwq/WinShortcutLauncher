@@ -5,11 +5,11 @@ import { SortableContext, arrayMove, sortableKeyboardCoordinates, useSortable, v
 import { CSS } from '@dnd-kit/utilities';
 import { Check, ClipboardPaste, GripVertical, MoreHorizontal, Palette, Pencil, Plus, RefreshCw, Rows3, Trash2, Upload } from 'lucide-react';
 import { cloneConfig, useAppStore } from '../../stores/appStore';
-import { flushAppStorePersistence } from '../../stores/appStore/persistence';
+import { switchWorkspace } from '../../lib/profileSession';
 import {
   createConfigProfile,
   deleteConfigProfile,
-  ensureInitialConfigProfile,
+  getProfileBackups,
   getActiveConfigProfileId,
   getConfigProfileConfig,
   listConfigProfiles,
@@ -17,9 +17,9 @@ import {
   renameConfigProfile,
   reorderConfigProfiles,
   saveConfigProfileConfig,
-  setActiveConfigProfileId,
   setConfigProfileColor,
   type ConfigProfileMeta,
+  type ProfileBackup,
 } from '../../lib/configProfiles';
 import { isHexColor, resolveColorFrameClusters } from '../../lib/colorFrames';
 import { readProfileListLayout, writeProfileListLayout, type ProfileListLayout } from '../../lib/profileListLayout';
@@ -91,6 +91,7 @@ function SortableProfileRow({
   onSwitch,
   onPaste,
   onRename,
+  onHistory,
   onDelete,
 }: {
   profile: ConfigProfileMeta;
@@ -111,6 +112,7 @@ function SortableProfileRow({
   onSwitch: (profile: ConfigProfileMeta) => void;
   onPaste: (profile: ConfigProfileMeta) => void;
   onRename: (profile: ConfigProfileMeta) => void;
+  onHistory: (profile: ConfigProfileMeta) => void;
   onDelete: (profile: ConfigProfileMeta) => void;
 }) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: profile.id, disabled: busy });
@@ -177,7 +179,8 @@ function SortableProfileRow({
       <div className="config-profile-more-wrap">
         <button type="button" className="config-profile-more" disabled={busy} aria-label={`管理 ${profile.name}`} aria-expanded={rowMenuOpen} onClick={() => onToggleMenu(profile)}><MoreHorizontal size={15} /></button>
         {rowMenuOpen && (
-          <div className="config-profile-row-menu">
+          <div className="config-profile-row-menu" style={colorMenuAbove ? { top: 'auto', bottom: 32 } : undefined}>
+            <button type="button" disabled={busy} onClick={() => onHistory(profile)}><RefreshCw size={12} />历史版本</button>
             {copiedGroupName && <button type="button" disabled={busy} onClick={() => onPaste(profile)}><ClipboardPaste size={12} />粘贴父目录「{copiedGroupName}」</button>}
             <button type="button" disabled={busy} onClick={() => onToggleColorMenu(profile)}><Palette size={12} />{profile.color ? '更换颜色' : '给这个配置上色'}</button>
             <button type="button" disabled={busy} onClick={() => onRename(profile)}><Pencil size={12} />重命名</button>
@@ -217,13 +220,13 @@ export const ConfigProfilesMenu = forwardRef<HTMLDivElement, {
   closing?: boolean;
 }>(function ConfigProfilesMenu({ onClose, reduceMotion = false, closing = false }, ref) {
   const exportConfig = useAppStore((state) => state.exportConfig);
-  const importConfig = useAppStore((state) => state.importConfig);
   const navigationClipboard = useAppStore((state) => state.navigationClipboard);
   // V202: 已复制的项目数量 —— 切换配置时不再清空，列表里要让人看见它还留着。
   const itemClipboardCount = useAppStore((state) => state.itemClipboard.length);
   const itemClipboardMode = useAppStore((state) => state.itemClipboardMode);
   const pasteGroupFromClipboard = useAppStore((state) => state.pasteGroupFromClipboard);
   const [profiles, setProfiles] = useState<ConfigProfileMeta[]>([]);
+  const [history, setHistory] = useState<{ name: string; rows: ProfileBackup[] } | null>(null);
   const [activeId, setActiveId] = useState('');
   const [busy, setBusy] = useState(true);
   const [status, setStatus] = useState('正在加载配置…');
@@ -305,9 +308,8 @@ export const ConfigProfilesMenu = forwardRef<HTMLDivElement, {
     setStatus('正在加载配置…');
     setLoadError('');
     try {
-      const initialized = await ensureInitialConfigProfile(exportConfig());
-      setProfiles(initialized.profiles);
-      setActiveId(initialized.activeId);
+      setProfiles(await listConfigProfiles());
+      setActiveId(getActiveConfigProfileId() ?? '');
     } catch (error) {
       setLoadError(errorMessage(error));
     } finally {
@@ -320,48 +322,12 @@ export const ConfigProfilesMenu = forwardRef<HTMLDivElement, {
     void initialize();
   }, []);
 
-  async function refreshProfiles(saveCurrent = false) {
-    if (busy) return;
-    setBusy(true);
-    setStatus(saveCurrent ? '正在保存当前配置…' : '正在刷新…');
-    try {
-      let currentId = activeId || getActiveConfigProfileId() || '';
-      if (!currentId) {
-        const initialized = await ensureInitialConfigProfile(exportConfig());
-        currentId = initialized.activeId;
-      } else if (saveCurrent) {
-        await saveConfigProfileConfig(currentId, exportConfig());
-      }
-      const next = await listConfigProfiles();
-      setProfiles(next);
-      setActiveId(currentId);
-      setLoadError('');
-    } catch (error) {
-      setLoadError(errorMessage(error));
-    } finally {
-      setBusy(false);
-      setStatus('');
-    }
-  }
-
   async function switchProfile(profile: ConfigProfileMeta) {
     if (busy || profile.id === activeId) return;
     setBusy(true);
     setStatus(`正在切换到 ${profile.name}…`);
     try {
-      const currentId = activeId || getActiveConfigProfileId();
-      if (!currentId) throw new Error('找不到当前配置，请刷新后重试。');
-
-      // Save only the active profile before switching. Other profiles stay in IndexedDB and are
-      // never loaded into Zustand, keeping the working store small even with many saved profiles.
-      await saveConfigProfileConfig(currentId, exportConfig());
-      const targetConfig = await getConfigProfileConfig(profile.id);
-      if (!targetConfig) throw new Error(`配置“${profile.name}”的数据不存在。`);
-
-      // V202: 项目剪贴板跨配置保留 —— 在 A 配置里复制的项目，切到 B 后右键就能粘贴。
-      importConfig(targetConfig, { keepItemClipboard: true });
-      flushAppStorePersistence();
-      setActiveConfigProfileId(profile.id);
+      await switchWorkspace({ id: profile.id });
       setActiveId(profile.id);
       const keptItems = useAppStore.getState().itemClipboard.length;
       showLauncherNotice(
@@ -384,14 +350,7 @@ export const ConfigProfilesMenu = forwardRef<HTMLDivElement, {
     setBusy(true);
     setStatus('正在创建配置…');
     try {
-      const currentId = activeId || getActiveConfigProfileId();
-      if (currentId) await saveConfigProfileConfig(currentId, exportConfig());
-      const config = cloneConfig();
-      const meta = await createConfigProfile(name, config);
-      // V202: 新建配置也保留项目剪贴板，复制过的项目可以直接粘进空配置里。
-      importConfig(config, { keepItemClipboard: true });
-      flushAppStorePersistence();
-      setActiveConfigProfileId(meta.id);
+      const meta = await switchWorkspace({ name, config: cloneConfig() });
       setProfiles((current) => [...current, meta]);
       setActiveId(meta.id);
       const keptItems = useAppStore.getState().itemClipboard.length;
@@ -455,6 +414,34 @@ export const ConfigProfilesMenu = forwardRef<HTMLDivElement, {
     }
   }
 
+  async function openHistory(profile: ConfigProfileMeta) {
+    setRowMenuId(null);
+    setBusy(true);
+    try {
+      setHistory({ name: profile.name, rows: await getProfileBackups(profile.id) });
+    } catch (error) {
+      void uiAlert(errorMessage(error), '历史版本读取失败');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function restoreCopy(row: ProfileBackup) {
+    if (!history || busy) return;
+    setBusy(true);
+    try {
+      const name = makeUniqueProfileName(history.name + '（恢复）', profiles.map(p => p.name));
+      const meta = await createConfigProfile(name, row.config);
+      setProfiles(current => [...current, meta]);
+      setHistory(null);
+      showLauncherNotice('已恢复为新配置「' + name + '」');
+    } catch (error) {
+      void uiAlert(errorMessage(error), '无法创建恢复副本');
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function renameProfile(profile: ConfigProfileMeta) {
     if (busy) return;
     setRowMenuId(null);
@@ -479,7 +466,7 @@ export const ConfigProfilesMenu = forwardRef<HTMLDivElement, {
     setBusy(true);
     setStatus(`正在粘贴到 ${profile.name}…`);
     try {
-      if (profile.id === activeId) {
+      if (profile.id === getActiveConfigProfileId()) {
         const pastedId = pasteGroupFromClipboard();
         if (!pastedId) throw new Error('复制的父目录已经失效，请重新复制。');
         const pasted = useAppStore.getState().groups.find((entry) => entry.id === pastedId);
@@ -570,7 +557,8 @@ export const ConfigProfilesMenu = forwardRef<HTMLDivElement, {
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
-      if (colorMenuId) setColorMenuId(null);
+      if (history) setHistory(null);
+      else if (colorMenuId) setColorMenuId(null);
       else if (rowMenuId) setRowMenuId(null);
       else onClose(true);
       return;
@@ -606,7 +594,7 @@ export const ConfigProfilesMenu = forwardRef<HTMLDivElement, {
         <div className="config-profiles-toolbar">
           <button type="button" title="创建默认配置" disabled={busy} onClick={() => void createProfile()}><Plus size={14} /><span>创建</span></button>
           <button type="button" title="一次导入多个配置" disabled={busy} onClick={() => void importProfiles()}><Upload size={14} /><span>导入</span></button>
-          <button type="button" title="保存当前配置并刷新列表" disabled={busy} onClick={() => void refreshProfiles(true)}><RefreshCw size={14} /><span>刷新</span></button>
+          <button type="button" title="刷新配置列表" disabled={busy} onClick={() => void initialize()}><RefreshCw size={14} /><span>刷新</span></button>
           <button
             type="button"
             className={`config-profiles-density${multiline ? ' active' : ''}`}
@@ -650,7 +638,20 @@ export const ConfigProfilesMenu = forwardRef<HTMLDivElement, {
         </div>
       )}
 
-      {!loadError && (
+      {history && <div className="config-profiles-list">
+        <div className="config-profiles-toolbar">
+          <button type="button" onClick={() => setHistory(null)}>返回</button>
+          <span>{history.name} · 最近 5 个历史版本</span>
+        </div>
+        {history.rows.length === 0 && <div className="config-profiles-empty">暂无历史版本。切换配置时会保留变更前的版本。</div>}
+        {history.rows.map((row, index) => (
+          <div className="config-profiles-toolbar" key={index}>
+            <button type="button" disabled={busy} onClick={() => void restoreCopy(row)}>恢复为副本</button>
+            <span>{new Date(row.savedAt).toLocaleString()} 前 · {row.config.groups.length} 个父目录</span>
+          </div>
+        ))}
+      </div>}
+      {!loadError && !history && (
         <DndContext
           key={dndSessionKey}
           sensors={sensors}
@@ -686,6 +687,7 @@ export const ConfigProfilesMenu = forwardRef<HTMLDivElement, {
                   onSwitch={(target) => void switchProfile(target)}
                   onPaste={(target) => void pasteCopiedGroup(target)}
                   onRename={(target) => void renameProfile(target)}
+                  onHistory={(target) => void openHistory(target)}
                   onDelete={(target) => void removeProfile(target)}
                 />
               ))}

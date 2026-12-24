@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { CheckCheck, Copy, ExternalLink, FolderOpen, Inbox, Puzzle, RefreshCw, ShieldCheck, Trash2, X } from 'lucide-react';
 import { clearAll, extensionOpenFolder, extensionOpenPage, extensionPrepare, extensionStatus, formatReceivedAt, hostOf, LINK_DROP_ENDPOINT, markAllRead, markRead, policyApply, policyRemove, policyStatus, refresh, removeItems, type LinkDropExtensionStatus, type LinkDropItem, type LinkDropPolicyStatus, type LinkDropSnapshot } from '../../lib/linkDrop';
@@ -35,6 +35,58 @@ function previewImage(item: LinkDropItem) {
   return item.favicon ? <img className="link-drop-favicon" src={item.favicon} alt="" loading="lazy" referrerPolicy="no-referrer" /> : <span className="link-drop-favicon fallback">{hostOf(item.url).slice(0, 1).toUpperCase()}</span>;
 }
 
+// v281: 打开面板时要连做三次 IPC（读扩展状态、必要时把扩展文件铺到磁盘、读注册表策略），
+// 全塞在首帧里会把展开动画堵住。挪到空闲回调，图标先出来，状态随后补。
+function whenIdle(run: () => void) {
+  const ric = (window as unknown as {
+    requestIdleCallback?: (cb: () => void, options?: { timeout: number }) => number;
+    cancelIdleCallback?: (handle: number) => void;
+  }).requestIdleCallback;
+  const cic = (window as unknown as { cancelIdleCallback?: (handle: number) => void }).cancelIdleCallback;
+  if (typeof ric === 'function') {
+    const handle = ric(run, { timeout: 700 });
+    return () => {
+      if (typeof cic === 'function') cic(handle);
+    };
+  }
+  const timer = window.setTimeout(run, 60);
+  return () => window.clearTimeout(timer);
+}
+
+// v281: 每行单独 memo。最多 500 行，快照一变（比如又来了一条链接）时
+// 只重绘真正变过的那几行，不再整串重建。
+const LinkDropRow = memo(function LinkDropRow({
+  item,
+  onOpen,
+  onCopy,
+  onRemove,
+}: {
+  item: LinkDropItem;
+  onOpen: (item: LinkDropItem) => void;
+  onCopy: (item: LinkDropItem) => void;
+  onRemove: (item: LinkDropItem) => void;
+}) {
+  return (
+    <div className={`link-drop-item ${item.read ? '' : 'unread'}`}>
+      {previewImage(item)}
+      <div className="link-drop-body">
+        <button type="button" className="link-drop-item-title" title={item.title} onClick={() => onOpen(item)}>{item.title}</button>
+        <div className="link-drop-meta">
+          <span className="link-drop-host">{hostOf(item.url)}</span>
+          {sourceBadge(item)}
+          {targetBadge(item)}
+          <span className="link-drop-time">{formatReceivedAt(item.receivedAt)}</span>
+        </div>
+      </div>
+      <div className="link-drop-item-actions">
+        <button type="button" title="打开" onClick={() => onOpen(item)}><ExternalLink size={14} /></button>
+        <button type="button" title="复制链接" onClick={() => onCopy(item)}><Copy size={14} /></button>
+        <button type="button" title="删除" onClick={() => onRemove(item)}><Trash2 size={14} /></button>
+      </div>
+    </div>
+  );
+});
+
 export function LinkDropPanel({ open, closing, snapshot, onClose }: LinkDropPanelProps) {
   const panelRef = useRef<HTMLDivElement>(null);
   const [busy, setBusy] = useState(false);
@@ -51,32 +103,39 @@ export function LinkDropPanel({ open, closing, snapshot, onClose }: LinkDropPane
   }, [open]);
 
   // v263: 扩展没连上时，把本地那份铺好并显示三步引导（Chrome 只给纳管机器开策略强装的口子）。
+  // v281: 这条链会读状态、必要时真的往磁盘铺扩展文件，首帧里做等于把入场动画按住不放 —— 挪到空闲时。
   useEffect(() => {
     if (!open || snapshot.clients > 0) return;
     let cancelled = false;
-    void (async () => {
-      let status = await extensionStatus();
-      if (!cancelled && status && (!status.stagedPath || status.needsRefresh)) {
-        await extensionPrepare();
-        status = await extensionStatus();
-      }
-      if (!cancelled) setExtStatus(status);
-    })();
+    const stop = whenIdle(() => {
+      void (async () => {
+        let status = await extensionStatus();
+        if (!cancelled && status && (!status.stagedPath || status.needsRefresh)) {
+          await extensionPrepare();
+          status = await extensionStatus();
+        }
+        if (!cancelled) setExtStatus(status);
+      })();
+    });
     return () => {
       cancelled = true;
+      stop();
     };
   }, [open, snapshot.clients]);
 
-  // v265: 强制安装策略的现状（写过没有、写了会不会真生效）。
+  // v265: 强制安装策略的现状（写过没有、写了会不会真生效）。v281: 读注册表，同样挪到空闲时。
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
-    void (async () => {
-      const next = await policyStatus();
-      if (!cancelled) setPolicy(next);
-    })();
+    const stop = whenIdle(() => {
+      void (async () => {
+        const next = await policyStatus();
+        if (!cancelled) setPolicy(next);
+      })();
+    });
     return () => {
       cancelled = true;
+      stop();
     };
   }, [open]);
 
@@ -95,7 +154,8 @@ export function LinkDropPanel({ open, closing, snapshot, onClose }: LinkDropPane
     return `监听 ${snapshot.port} · 等扩展连入`;
   }, [snapshot.running, snapshot.clients, snapshot.lastError, snapshot.port]);
 
-  async function openItem(item: LinkDropItem) {
+  // v281: 这两个回调引用必须稳定（useCallback 空依赖），否则 memo 行每次都会因新函数引用重绘。
+  const openItem = useCallback(async (item: LinkDropItem) => {
     await markRead([item.id]);
     await invoke('launch_item', {
       path: item.url,
@@ -105,9 +165,9 @@ export function LinkDropPanel({ open, closing, snapshot, onClose }: LinkDropPane
       specifiedProfileId: '',
       customBrowsers: [],
     }).catch((error) => showLauncherNotice(`打开失败：${String(error)}`));
-  }
+  }, []);
 
-  async function copyItem(item: LinkDropItem) {
+  const copyItem = useCallback(async (item: LinkDropItem) => {
     try {
       await navigator.clipboard.writeText(item.url);
       showLauncherNotice('链接已复制');
@@ -115,7 +175,11 @@ export function LinkDropPanel({ open, closing, snapshot, onClose }: LinkDropPane
       showLauncherNotice('复制失败，剪贴板不可用');
     }
     await markRead([item.id]);
-  }
+  }, []);
+
+  const removeRow = useCallback(async (item: LinkDropItem) => {
+    await removeItems([item.id]);
+  }, []);
 
   async function handleOpenExtensionPage() {
     const ok = await extensionOpenPage();
@@ -277,23 +341,7 @@ export function LinkDropPanel({ open, closing, snapshot, onClose }: LinkDropPane
           </div>
         )}
         {items.map((item) => (
-          <div key={item.id} className={`link-drop-item ${item.read ? '' : 'unread'}`}>
-            {previewImage(item)}
-            <div className="link-drop-body">
-              <button type="button" className="link-drop-item-title" title={item.title} onClick={() => void openItem(item)}>{item.title}</button>
-              <div className="link-drop-meta">
-                <span className="link-drop-host">{hostOf(item.url)}</span>
-                {sourceBadge(item)}
-                {targetBadge(item)}
-                <span className="link-drop-time">{formatReceivedAt(item.receivedAt)}</span>
-              </div>
-            </div>
-            <div className="link-drop-item-actions">
-              <button type="button" title="打开" onClick={() => void openItem(item)}><ExternalLink size={14} /></button>
-              <button type="button" title="复制链接" onClick={() => void copyItem(item)}><Copy size={14} /></button>
-              <button type="button" title="删除" onClick={() => void removeItems([item.id])}><Trash2 size={14} /></button>
-            </div>
-          </div>
+          <LinkDropRow key={item.id} item={item} onOpen={openItem} onCopy={copyItem} onRemove={removeRow} />
         ))}
       </div>
 

@@ -7,7 +7,8 @@ const STORAGE_PREFIX = 'win-launcher-icon-cache-v3:';
 const STORAGE_INDEX_KEY = 'win-launcher-icon-cache-v3:index';
 const MAX_PERSISTED_ICONS = 180;
 const DEFAULT_PARALLEL_ICON_TASKS = 6;
-const SIZE_LIMIT = 2 * 1024 * 1024;
+const MAX_ICON_UNITS = 512 * 1024; // UTF-16 units across the disposable cache
+const iconSizes = new Map<string, number>();
 const IMAGE_ICON_FILE_RE = /\.(png|apng|jpe?g|jfif|webp|gif|svg|ico|bmp|avif)$/i;
 
 const memoryCache = new Map<string, string>();
@@ -130,6 +131,38 @@ function touchIndex(storageKeyValue: string) {
   if (next !== current) writeIndex(next);
 }
 
+function trimIcons(storage: Storage, incoming: string, size: number) {
+  const keep: string[] = [];
+  let used = size;
+  for (const key of readIndex()) {
+    if (!key.startsWith(STORAGE_PREFIX) || key === STORAGE_INDEX_KEY || key === incoming) continue;
+    const length = iconSizes.get(key) ?? storage.getItem(key)?.length;
+    if (!length) continue;
+    if (used + length > MAX_ICON_UNITS) {
+      storage.removeItem(key);
+      iconSizes.delete(key);
+    } else {
+      used += length;
+      keep.push(key);
+      iconSizes.set(key, length);
+    }
+  }
+  writeIndex(keep);
+}
+
+export function limitLegacyIcons() {
+  const storage = safeLocalStorage();
+  if (!storage) return;
+  try {
+    trimIcons(storage, '', 0);
+    const keep = new Set(readIndex());
+    for (const key of Object.keys(storage)) {
+      if ((key.startsWith(STORAGE_PREFIX) && key !== STORAGE_INDEX_KEY && !keep.has(key))
+        || /^win-launcher-icon-cache-v4(:|$)/.test(key)) storage.removeItem(key);
+    }
+  } catch { /* Icon caching is optional. */ }
+}
+
 function readPersistentIcon(key: string) {
   if (persistentMisses.has(key)) return undefined;
   const storage = safeLocalStorage();
@@ -150,12 +183,14 @@ function readPersistentIcon(key: string) {
 
 function writePersistentIcon(key: string, value: string) {
   if (!value.startsWith('data:image/')) return;
-  if (value.length > SIZE_LIMIT) return;
+  if (value.length > MAX_ICON_UNITS) return;
   const storage = safeLocalStorage();
   if (!storage) return;
   const keyInStorage = storageKey(key);
   try {
+    trimIcons(storage, keyInStorage, value.length);
     storage.setItem(keyInStorage, value);
+    iconSizes.set(keyInStorage, value.length);
     persistentMisses.delete(key);
     touchIndex(keyInStorage);
   } catch {

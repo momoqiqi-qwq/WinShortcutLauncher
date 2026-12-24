@@ -1,4 +1,5 @@
 import { cloneShortcutItemsForCopy, snapshotShortcutItems } from '../../../lib/itemCopy';
+import { forwardItemsToLinkSource } from '../../../lib/linkItemForward';
 import { orderIds, reindex, restoreCustomOrder } from '../../../lib/sort';
 import type { Directory, Group, ShortcutItem } from '../../../types';
 import type { AppSliceCreator, ItemActions } from '../types';
@@ -137,20 +138,25 @@ export const createItemSlice: AppSliceCreator<ItemActions> = (set, get) => ({
       })),
     };
   }),
-  addItems: (groupId, directoryId, items) => set((state) => ({
-    groups: state.groups.map((group) =>
-      group.id === groupId
-        ? {
-            ...group,
-            directories: group.directories.map((dir) =>
-              dir.id === directoryId
-                ? { ...dir, kind: dir.kind ?? 'normal', items: reindex([...dir.items, ...items]) }
-                : dir,
-            ),
-          }
-        : group,
-    ),
-  })),
+  addItems: (groupId, directoryId, items) => {
+    // v287: 目标是链接目录时写进源目录（源那边也长卡片），本地不留副本 ——
+    // 镜像同步会把这份带进来。源写不进去才退回本地添加，由转发函数自己兜。
+    if (forwardItemsToLinkSource(groupId, directoryId, items)) return;
+    set((state) => ({
+      groups: state.groups.map((group) =>
+        group.id === groupId
+          ? {
+              ...group,
+              directories: group.directories.map((dir) =>
+                dir.id === directoryId
+                  ? { ...dir, kind: dir.kind ?? 'normal', items: reindex([...dir.items, ...items]) }
+                  : dir,
+              ),
+            }
+          : group,
+      ),
+    }));
+  },
   clearDirectoryItems: (directoryId) => set((state) => ({
     selectedItemIds: [],
     groups: state.groups.map((group) => ({

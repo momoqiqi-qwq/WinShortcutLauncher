@@ -186,6 +186,9 @@ const checks = [
   ['src/components/ContextMenu/HtmlPageContextMenu.tsx', /setHtmlPageHidden\(/, 'v196 the HTML card context menu must offer hide/unhide'],
   ['src-tauri/src/lib.rs', /version_item[\s\S]*?package_info\(\)\.version[\s\S]*?&version_item,\s*&version_separator,/, 'v221 the tray menu must show the current version as its first (disabled) item'],
   ['src-tauri/src/lib.rs', /MenuItem::with_id\(\s*app,\s*"version",[\s\S]*?false,\s*None::<&str>/, 'v221 the tray version row must stay disabled so it cannot be clicked'],
+  ['src/lib/textLink.ts', /shouldOpenTextLink[\s\S]*?findOpenableTextLink/, 'v290 text box links must resolve Ctrl+click gestures to http/https anchors'],
+  ['src/components/ContentArea/ItemCard.tsx', /const href = shouldOpenTextLink\(event\);[\s\S]*?void openTextLink\(href\);/, 'v290 Ctrl+click on a text-box link must be intercepted before the card copy/select path'],
+  ['src/components/ContentArea/ItemCard.tsx', /async function openTextLink\(href: string\)[\s\S]*?launchTextLink\(href, item\)/, 'v290 text-box links must open through launchTextLink with the card item route'],
 ];
 
 const forbidden = [

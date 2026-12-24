@@ -59,6 +59,7 @@ export const defaultDisplay: DisplaySettings = {
   itemWidth: 108,
   itemHeight: 116,
   gridGap: 14,
+  autoFillGrid: false,
   viewMode: 'grid',
   sortMode: 'custom',
   menuFontSize: 14,

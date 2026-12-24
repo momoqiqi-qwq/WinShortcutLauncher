@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import {
   DndContext,
   KeyboardSensor,
@@ -28,6 +28,7 @@ import { getMappedPath, isMappedDirectory } from '../../../lib/mappedFolder';
 import { moveClusterBlock, resolveColorFrameClusters, resolveColorFrameColors } from '../../../lib/colorFrames';
 import type { ColorFrameCluster } from '../../../lib/colorFrames';
 import { getEffectiveCardMinHeight, getEffectiveCardWidth } from '../../../lib/cardMetrics';
+import { packCardRects, type PackLayout } from '../../../lib/gridPacking';
 import { ItemColorClusterFrames } from '../ItemColorClusterFrames';
 import type { MirrorKind } from '../../../lib/folderMirror';
 
@@ -141,6 +142,11 @@ export function ShortcutGrid({
     && !mirrorKind
     && !multiSelectMode;
   const selectedItemIdSet = useMemo(() => new Set(selectedItemIds), [selectedItemIds]);
+  // v286: 自动填充空位 —— 卡片改成按坐标摆，图片卡片 / 文字框留下的空白由后面的项目补上。
+  const autoFillGrid = display.autoFillGrid === true;
+  const [packedLayout, setPackedLayout] = useState<PackLayout | null>(null);
+  // 上一次量到的「容器宽 + 每张卡片宽高」指纹，一样就不重新摆，避免 ResizeObserver 自己把自己刷爆。
+  const packSignatureRef = useRef('');
   const itemDragActivationConstraint = behavior.launchMode === 'single'
     ? { distance: Math.max(2, Math.min(8, Math.round((behavior.itemDragTolerance ?? 10) / 2))) }
     : { distance: 8 };
@@ -157,6 +163,64 @@ export function ShortcutGrid({
     setIconParallelTasks(display.iconParallelTasks ?? 6);
   }, [display.iconParallelTasks]);
 
+  /**
+   * v286: 自动填充空位的量测与摆位。
+   *
+   * 卡片宽高各不相同（图片卡片、文字框、文件夹框都能拖大小），flex-wrap 按行排一定会留洞，
+   * 所以这里先让卡片按自己的尺寸排一遍，量出每张卡的 offsetWidth/offsetHeight，
+   * 再交给 `packCardRects` 算坐标。`useLayoutEffect` 保证坐标在浏览器绘制之前就生效，看不到跳动。
+   */
+  useLayoutEffect(() => {
+    if (!autoFillGrid) {
+      packSignatureRef.current = '';
+      setPackedLayout((current) => (current ? null : current));
+      return;
+    }
+    // 排序拖动中先不重摆：卡片正在被 dnd-kit 用 transform 挪，这时候换坐标会抖。
+    // 拖完 `sorting` 变 false，effect 会重跑一次补上。
+    if (sorting) return;
+    const grid = gridRef.current;
+    if (!grid) return;
+
+    let retryTimer = 0;
+
+    function measure() {
+      if (!grid) return;
+      // 正在拖卡片边缘改大小 / 正在拖动卡片：等它停手再摆，否则卡片会在手底下跳位置。
+      if (grid.querySelector('.item-card.dragging, .image-card-resizing, .text-card-resizing, .folder-card-resizing')) {
+        window.clearTimeout(retryTimer);
+        retryTimer = window.setTimeout(measure, 160);
+        return;
+      }
+      const cards = Array.from(grid.querySelectorAll<HTMLElement>('.item-card[data-item-id]'));
+      const containerWidth = grid.clientWidth;
+      const sizes = cards.map((element) => ({
+        id: element.dataset.itemId as string,
+        width: element.offsetWidth,
+        height: element.offsetHeight,
+      }));
+      if (!sizes.length || containerWidth <= 0) {
+        packSignatureRef.current = '';
+        setPackedLayout((current) => (current ? null : current));
+        return;
+      }
+      const signature = `${containerWidth}|${display.gridGap}|${sizes.map((size) => `${size.id}:${size.width}x${size.height}`).join(',')}`;
+      // 尺寸没变就不重摆：否则 setState → 重新布局 → ResizeObserver → setState 会自己转圈。
+      if (signature === packSignatureRef.current) return;
+      packSignatureRef.current = signature;
+      setPackedLayout(packCardRects(sizes, containerWidth, display.gridGap));
+    }
+
+    measure();
+    const observer = new ResizeObserver(() => measure());
+    observer.observe(grid);
+    grid.querySelectorAll<HTMLElement>('.item-card[data-item-id]').forEach((element) => observer.observe(element));
+    return () => {
+      window.clearTimeout(retryTimer);
+      observer.disconnect();
+    };
+  }, [autoFillGrid, filteredItems, display.gridGap, sorting]);
+
   useEffect(() => {
     function focusSelectedCard(itemId: string) {
       window.setTimeout(() => {
@@ -171,6 +235,7 @@ export function ShortcutGrid({
     }
 
     async function handleKeyDown(event: KeyboardEvent) {
+      if (event.defaultPrevented || document.body.dataset.uiDialogOpen === 'true') return;
       const target = event.target as HTMLElement | null;
       const isSearchFocused = document.activeElement === searchRef.current;
       if (isSearchFocused) {
@@ -311,6 +376,17 @@ export function ShortcutGrid({
       );
     }
 
+    // v286: 自动填充开启且坐标已经算好时，卡片改成绝对定位；否则照旧走 flex 排。
+    const packedPositions = autoFillGrid ? packedLayout?.positions : undefined;
+    const packedPositionStyle = (id: string): CSSProperties | undefined => {
+      const position = packedPositions?.[id];
+      return position ? { position: 'absolute', left: position.x, top: position.y } : undefined;
+    };
+    const gridClassName = autoFillGrid ? 'packed-grid' : '';
+    const gridStyle = autoFillGrid && packedLayout
+      ? ({ height: packedLayout.height } as CSSProperties)
+      : undefined;
+
     const cards = filteredItems.map((item) => (
       <ItemCard
         key={item.id}
@@ -320,6 +396,7 @@ export function ShortcutGrid({
         behavior={behavior}
         transferStation={transferStation}
         frameColor={frameColors[item.id]}
+        positionStyle={packedPositionStyle(item.id)}
         onContextMenu={onContextMenuItem}
       />
     ));
@@ -334,12 +411,14 @@ export function ShortcutGrid({
         dragEnabled={clusterDragEnabled}
         insertIndicatorRef={clusterIndicatorRef}
         onClusterDrop={handleClusterDrop}
+        layoutKey={packedLayout}
+        backfill={!autoFillGrid}
       />
     ) : null;
 
     if (isAllDirectory || mirrorKind) {
       return (
-        <div ref={gridRef} className="items-grid all-items-grid">
+        <div ref={gridRef} className={`items-grid all-items-grid ${gridClassName}`} style={gridStyle}>
           {clusterFrames}
           {cards}
         </div>
@@ -358,7 +437,7 @@ export function ShortcutGrid({
         }}
       >
         <SortableContext items={ids} strategy={rectSortingStrategy}>
-          <div ref={gridRef} className="items-grid">
+          <div ref={gridRef} className={`items-grid ${gridClassName}`} style={gridStyle}>
             {clusterFrames}
             {cards}
             {/* v227: 整组拖动时的落点指示条（不占布局，位置由拖动运行时写入）。 */}

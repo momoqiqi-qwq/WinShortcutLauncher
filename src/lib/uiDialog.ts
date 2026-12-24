@@ -57,12 +57,12 @@ export async function uiAlert(message: unknown, title = '提示') {
   });
 }
 
-export async function uiConfirm(message: unknown, title = '确认') {
+export async function uiConfirm(message: unknown, title = '确认', confirmText = '确定') {
   const result = await dispatchDialog({
     type: 'confirm',
     title,
     message: String(message ?? ''),
-    confirmText: '确定',
+    confirmText,
     cancelText: '取消',
   });
   return result === true;

@@ -22,114 +22,6 @@ import {
 } from './normalizers';
 import type { AppState } from './types';
 
-export const APP_STORE_NAME = 'win-launcher-config';
-
-const PERSIST_WRITE_DELAY_MS = 140;
-type PersistEnvelope = { state: unknown; version?: number };
-
-const pendingPersistWrites = new Map<string, PersistEnvelope>();
-const lastPersistValues = new Map<string, PersistEnvelope>();
-let persistWriteTimer: ReturnType<typeof setTimeout> | null = null;
-let persistFlushListenersInstalled = false;
-
-
-function samePersistEnvelope(left: PersistEnvelope | undefined, right: PersistEnvelope) {
-  if (!left || left.version !== right.version) return false;
-  if (Object.is(left.state, right.state)) return true;
-  if (!left.state || !right.state || typeof left.state !== 'object' || typeof right.state !== 'object') return false;
-  const leftState = left.state as Record<string, unknown>;
-  const rightState = right.state as Record<string, unknown>;
-  const leftKeys = Object.keys(leftState);
-  const rightKeys = Object.keys(rightState);
-  if (leftKeys.length !== rightKeys.length) return false;
-  for (const key of leftKeys) {
-    if (!Object.prototype.hasOwnProperty.call(rightState, key) || !Object.is(leftState[key], rightState[key])) return false;
-  }
-  return true;
-}
-
-function getLocalStorageSafe(): Storage | null {
-  try {
-    return typeof localStorage === 'undefined' ? null : localStorage;
-  } catch {
-    return null;
-  }
-}
-
-export function flushAppStorePersistence() {
-  if (persistWriteTimer !== null) {
-    clearTimeout(persistWriteTimer);
-    persistWriteTimer = null;
-  }
-  const storage = getLocalStorageSafe();
-  if (!storage || pendingPersistWrites.size === 0) return;
-  for (const [name, value] of pendingPersistWrites) {
-    try {
-      storage.setItem(name, JSON.stringify(value));
-      lastPersistValues.set(name, value);
-      pendingPersistWrites.delete(name);
-    } catch (error) {
-      console.error('持久化配置失败', error);
-    }
-  }
-}
-
-function installPersistFlushListeners() {
-  if (persistFlushListenersInstalled || typeof window === 'undefined') return;
-  persistFlushListenersInstalled = true;
-  window.addEventListener('pagehide', flushAppStorePersistence, { capture: true });
-  window.addEventListener('beforeunload', flushAppStorePersistence, { capture: true });
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden') flushAppStorePersistence();
-  });
-}
-
-function schedulePersistWrite(name: string, value: PersistEnvelope) {
-  const previous = pendingPersistWrites.get(name) ?? lastPersistValues.get(name);
-  if (samePersistEnvelope(previous, value)) return;
-  pendingPersistWrites.set(name, value);
-  installPersistFlushListeners();
-  if (persistWriteTimer !== null) clearTimeout(persistWriteTimer);
-  persistWriteTimer = setTimeout(() => {
-    persistWriteTimer = null;
-    flushAppStorePersistence();
-  }, PERSIST_WRITE_DELAY_MS);
-}
-
-// The middleware supplies its own persisted-state generic; keep this storage adapter runtime-shaped
-// so the buffering layer does not over-constrain Zustand's inferred partialized state type.
-const bufferedPersistStorage: any = {
-  getItem(name: string): PersistEnvelope | null {
-    const pending = pendingPersistWrites.get(name);
-    if (pending) return pending;
-    const storage = getLocalStorageSafe();
-    if (!storage) return null;
-    try {
-      const raw = storage.getItem(name);
-      if (!raw) return null;
-      const parsed = JSON.parse(raw) as PersistEnvelope;
-      lastPersistValues.set(name, parsed);
-      return parsed;
-    } catch {
-      return null;
-    }
-  },
-  setItem(name: string, value: PersistEnvelope) {
-    schedulePersistWrite(name, value);
-  },
-  removeItem(name: string) {
-    pendingPersistWrites.delete(name);
-    lastPersistValues.delete(name);
-    const storage = getLocalStorageSafe();
-    try {
-      storage?.removeItem(name);
-    } catch {
-      // Storage may be unavailable in privacy mode.
-    }
-  },
-};
-export const APP_STORE_VERSION = 25;
-
 type UnknownRecord = Record<string, unknown>;
 
 function asRecord(value: unknown): UnknownRecord {
@@ -239,14 +131,8 @@ export function restorePersistedState(savedValue: unknown, current?: AppState) {
   };
 }
 
-export const appPersistOptions = {
-  name: APP_STORE_NAME,
-  storage: bufferedPersistStorage,
-  version: APP_STORE_VERSION,
-  migrate: (persisted: unknown) => restorePersistedState(persisted),
-  merge: (persisted: unknown, current: AppState) =>
-    restorePersistedState(persisted, current) as AppState,
-  partialize: (state: AppState) => ({
+export function workingSnapshot(state: AppState) {
+  return {
     groups: state.groups,
     theme: state.theme,
     display: state.display,
@@ -268,5 +154,5 @@ export const appPersistOptions = {
     commandUsage: state.commandUsage,
     activeGroupId: state.experience.rememberLastPage ? state.activeGroupId : undefined,
     activeDirectoryId: state.experience.rememberLastPage ? state.activeDirectoryId : undefined,
-  }),
-};
+  };
+}

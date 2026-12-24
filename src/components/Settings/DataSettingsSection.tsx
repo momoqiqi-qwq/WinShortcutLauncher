@@ -1,4 +1,3 @@
-import { invoke } from '@tauri-apps/api/core';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { useEffect, useState } from 'react';
 import { useAppStore } from '../../stores/appStore';
@@ -39,7 +38,7 @@ export function DataSettingsSection({ onReset }: { onReset?: () => void }) {
 
   async function handleExport() {
     const target = await save({ title: '导出配置', defaultPath: 'yue-launcher-config.json', filters: [{ name: 'JSON', extensions: ['json'] }] });
-    if (target) await invoke('save_config', { config: JSON.stringify(exportConfig(), null, 2), path: target });
+    if (target) await saveConfigToPath(target);
   }
 
   async function handleImport() {

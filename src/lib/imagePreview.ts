@@ -14,8 +14,7 @@ import type { ShortcutItem } from '../types';
  */
 export async function toPreviewSrc(path: string): Promise<string> {
   if (isDirectImageSource(path)) return path;
-  await allowImagePreview(path);
-  return convertFileSrc(path);
+  return convertFileSrc(await allowImagePreview(path));
 }
 
 /**

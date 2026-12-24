@@ -270,6 +270,12 @@ export interface DisplaySettings {
   itemWidth: number;
   itemHeight: number;
   gridGap: number;
+  /**
+   * v286: 内容区「自动填充空位」。
+   * 打开后卡片改成按坐标摆放（`packCardRects`），图片卡片 / 文字框留下的空白会被后面的项目填上；
+   * 只改变视觉位置，项目顺序（`order`）不动。关闭时照旧用 `flex-wrap` 排。
+   */
+  autoFillGrid: boolean;
   viewMode: ViewMode;
   sortMode: SortMode;
   menuFontSize: number;

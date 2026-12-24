@@ -18,7 +18,7 @@ import { ConfigProfilesMenu } from './ConfigProfilesMenu';
 import { MultiAccountDialog } from './MultiAccountDialog';
 import { WindowControlMenu, type WindowControlMenuAnchor } from './WindowControlMenu';
 import { usePresenceTransition } from '../../hooks/usePresenceTransition';
-import { useLinkDrop } from '../../lib/linkDrop';
+import { useLinkDropUnread } from '../../lib/linkDrop';
 
 /** V250：链接父目录在顶栏组标签右上角挂的小字。 */
 const LINK_GROUP_BADGE_TEXT = '链接';
@@ -422,8 +422,9 @@ export function TopBar({
   const updateDisplay = useAppStore((state) => state.updateDisplay);
   const updateBehavior = useAppStore((state) => state.updateBehavior);
   const setSettingsOpen = useAppStore((state) => state.setSettingsOpen);
-  // v260: 收件箱未读数 —— 只为顶栏一个小红点订阅快照，事件很少，不做额外选择器。
-  const linkDropUnread = useLinkDrop().unread;
+  // v260: 收件箱未读数。v281: 每收到一条链接就是一次全量快照事件，顶栏跟着整块重排太浪费，
+  // 改成只订阅未读数 —— 数字没变时 React 直接跳过。
+  const linkDropUnread = useLinkDropUnread();
   const tabSensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 14 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates })
