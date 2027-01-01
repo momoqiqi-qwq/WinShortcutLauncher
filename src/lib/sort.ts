@@ -12,7 +12,23 @@ function safeText(value: unknown): string {
 
 
 export function reindex<T extends { order: number }>(items: T[]): T[] {
-  return items.map((item, index) => ({ ...item, order: index }));
+  return items.map((item, index) => item.order === index ? item : { ...item, order: index });
+}
+
+/** 拖动只能重排现有成员。过期的拖动快照不能删除新增项或重复插入同一项。 */
+export function reorderByIds<T extends { id: string; order: number }>(items: T[], ids: string[]): T[] {
+  if (ids.length !== items.length) return items;
+  if (items.every((item, index) => item.id === ids[index] && item.order === index)) return items;
+  const pool = new Map(items.map((item) => [item.id, item]));
+  if (pool.size !== items.length) return items;
+  const ordered: T[] = [];
+  for (const id of ids) {
+    const item = pool.get(id);
+    if (!item) return items;
+    pool.delete(id);
+    ordered.push(item.order === ordered.length ? item : { ...item, order: ordered.length });
+  }
+  return ordered;
 }
 
 function comparePinned(a: ShortcutItem, b: ShortcutItem, pinnedFirst: boolean) {
@@ -20,9 +36,10 @@ function comparePinned(a: ShortcutItem, b: ShortcutItem, pinnedFirst: boolean) {
   return Number(Boolean(b.pinned)) - Number(Boolean(a.pinned));
 }
 
-/** 名称排序：中文/数字感知的本地化比较。 */
-function compareName(a: ShortcutItem, b: ShortcutItem): number {
-  return safeText(a.name).localeCompare(safeText(b.name), 'zh-Hans-CN', { numeric: true, sensitivity: 'base' });
+/** 名称排序共用比较器，避免每次比较都重新解析语言与数字规则。 */
+const nameCollator = new Intl.Collator('zh-Hans-CN', { numeric: true, sensitivity: 'base' });
+export function compareName(a: { name: string }, b: { name: string }): number {
+  return nameCollator.compare(safeText(a.name), safeText(b.name));
 }
 
 /**

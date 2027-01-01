@@ -4,18 +4,20 @@ import { pictureDialogDefaultPath } from '../../lib/imageDialog';
 import { ChevronRight, ClipboardPaste, Crosshair, FilePlus2, FolderPlus, FolderSymlink, Globe, ImagePlus, LayoutGrid, Link2, RefreshCw, Wrench, Grid2X2, ArrowDownAZ, Clock3, TrendingUp, Tags, StickyNote, Type, FileCode2 } from 'lucide-react';
 import { getMappedPath, isMappedDirectory } from '../../lib/mappedFolder';
 import { isHtmlDirectory } from '../../lib/htmlFolder';
-import { IMAGE_CARD_EXTENSIONS, defaultImageCardSize, isImageFilePath } from '../../lib/imageCard';
+import { IMAGE_CARD_EXTENSIONS } from '../../lib/imageCard';
+import { addImageCards } from '../../lib/imageImport';
 import { createTextBoxItem } from '../../lib/textBox';
 import { uiPickLinkSource } from '../../lib/linkSourcePicker';
-import { describeLinkSource, getDirectoryContentKind } from '../../lib/directoryLinks';
-import { getActiveConfigProfileId } from '../../lib/configProfiles';
+import { describeLinkSource, getDirectoryContentKind, isPendingLinkDirectoryId, localPasteTarget } from '../../lib/directoryLinks';
+import { getActiveConfigProfileId, getWorkspaceOwner } from '../../lib/configProfiles';
 import { useMemo, useState, type FormEvent } from 'react';
-import type { AreaContextMenuItemId, BrowserRouteOverride, ContextMenuState, Directory, DirectoryKind, ItemClickAction, ShortcutItem, SortMode, ViewMode } from '../../types';
+import type { AreaContextMenuItemId, BrowserRouteOverride, ContextMenuState, DirectoryKind, ItemClickAction, ShortcutItem, SortMode, ViewMode } from '../../types';
 import { getEffectiveDisplay, useAppStore } from '../../stores/appStore';
 import { createShortcutItemsFromPaths, createUrlShortcut } from '../../lib/createShortcutItems';
 import { cancelExePick, startExePick, type ExePickResult } from '../../lib/exePick';
 import { makeId } from '../../lib/id';
 import { systemToolsGroup } from '../../data/systemTools';
+import { MenuScroll } from './MenuScroll';
 import { useSmartMenuPosition } from './useSmartMenuPosition';
 import { buildOnlineFaviconUrl } from '../../lib/faviconProviders';
 import { refreshShortcutIcon } from '../../lib/refreshShortcutIcon';
@@ -25,6 +27,8 @@ import { useDirectoryCreator } from '../../hooks/useDirectoryCreator';
 import { BrowserRoutePicker } from '../Settings/BrowserRoutePicker';
 import { useBrowserCatalog } from '../../hooks/useBrowserCatalog';
 import { ItemClickActionPicker } from '../ItemInteraction/ItemClickActionPicker';
+import { ContextMenuSectionLabel } from './ContextMenuSectionLabel';
+import { getDirectoryKindLabel } from '../../lib/directoryExperience';
 
 interface AreaContextMenuProps {
   menu: Extract<ContextMenuState, { kind: 'area' }>;
@@ -50,11 +54,6 @@ function normalizeOpenResult(result: string | string[] | null): string[] {
   return Array.isArray(result) ? result : [result];
 }
 
-function firstNormalDirectory(directories: Directory[], fallbackId: string) {
-  return directories.find((dir) => (dir.kind ?? 'normal') === 'normal')?.id ?? fallbackId;
-}
-
-
 async function resolveWebsiteIcon(url: string, saveLocal: boolean, providerId = 'auto', fallback = true) {
   if (saveLocal) {
     const localIcon = await invoke<string>('fetch_website_favicon', { url, providerId, fallback }).catch(() => '');
@@ -75,8 +74,6 @@ export function AreaContextMenu({ menu, onClose }: AreaContextMenuProps) {
   const globalLaunchMode = useAppStore((state) => state.behavior.launchMode);
   const hiddenItems = new Set(experience.areaContextMenuHiddenItems ?? []);
   const isSidebarMenu = menu.source === 'sidebar';
-  const show = (id: AreaContextMenuItemId) => !hiddenItems.has(id)
-    && (isSidebarMenu ? SIDEBAR_AREA_ITEM_IDS.has(id) : !SIDEBAR_AREA_ITEM_IDS.has(id));
   const addItems = useAppStore((state) => state.addItems);
   const updateDisplay = useAppStore((state) => state.updateDisplay);
   const updateDirectoryDisplay = useAppStore((state) => state.updateDirectoryDisplay);
@@ -111,18 +108,47 @@ export function AreaContextMenu({ menu, onClose }: AreaContextMenuProps) {
   const [exePickCountdown, setExePickCountdown] = useState(3);
   const [exePickResult, setExePickResult] = useState<ExePickResult | null>(null);
   const { catalog: browserCatalog } = useBrowserCatalog(browserRouter.customBrowsers, urlDialogOpen);
-  const { ref, style, submenuClassName } = useSmartMenuPosition(menu.x, menu.y, 8, 300);
-  const targetDirectoryId = activeDirectory?.kind === 'all' || activeDirectory?.kind === 'notes'
-    ? firstNormalDirectory(activeGroup?.directories ?? [], activeDirectoryId)
-    : activeDirectoryId;
+  const { ref, style, submenuClassName, fitSubmenus } = useSmartMenuPosition(menu.x, menu.y, 8, 300);
   const activeKind = activeDirectory?.kind ?? 'normal';
+  const contentKind = getDirectoryContentKind(activeDirectory);
+  // 「全部」只能写到明确的普通目录，不能回退到聚合页自身。
+  const pasteTarget = localPasteTarget(activeDirectory, activeGroup);
+  const target = activeKind === 'all' ? pasteTarget : activeDirectory;
+  const targetDirectoryId = target?.id ?? '';
   // 镜像类子目录（开始菜单 / 映射文件夹）的内容来自真实文件夹，
   // 添加动作要写进那个文件夹，而不是配置。
-  const isStartMenuActive = getDirectoryContentKind(activeDirectory) === 'startMenu';
+  const isStartMenuActive = contentKind === 'startMenu';
   const isMappedActive = isMappedDirectory(activeDirectory);
   const activeMappedRoot = isMappedActive ? getMappedPath(activeDirectory) : '';
   // v173: HTML 子目录的内容来自被扫描的文件夹，配置侧不存项目，添加/粘贴一律不适用。
   const isHtmlActive = isHtmlDirectory(activeDirectory);
+  const hasGrid = Boolean(activeDirectory && contentKind !== 'notes');
+  const supportsItems = hasGrid && !isHtmlActive;
+  const canAdd = supportsItems && targetDirectoryId && !isPendingLinkDirectoryId(targetDirectoryId)
+    && (contentKind !== 'all' || activeKind === 'all') && (!isMappedActive || activeMappedRoot);
+  function show(id: AreaContextMenuItemId): boolean {
+    if (hiddenItems.has(id) || isSidebarMenu !== SIDEBAR_AREA_ITEM_IDS.has(id)) return false;
+    switch (id) {
+      case 'createDirectory':
+      case 'linkDirectory': return Boolean(activeGroup && activeKind !== 'all');
+      case 'directoryColumns':
+      case 'sidebarFullNames':
+      case 'linkGroup': return true;
+      case 'paste': return Boolean(pasteTarget);
+      case 'addText':
+      case 'addSystem':
+      case 'addImage': return Boolean(canAdd && !isStartMenuActive && !isMappedActive);
+      case 'addFile':
+      case 'addFolder':
+      case 'addExe':
+      case 'addUrl': return Boolean(canAdd);
+      case 'viewMode':
+      case 'globalViewMode':
+      case 'refreshIcons': return hasGrid;
+      default: return supportsItems;
+    }
+  }
+  const refreshHtmlFolder = useAppStore(state => state.refreshHtmlFolder);
   const addLinkedDirectory = useAppStore((state) => state.addLinkedDirectory);
   const addLinkedGroup = useAppStore((state) => state.addLinkedGroup);
   const syncLinks = useAppStore((state) => state.syncLinks);
@@ -173,6 +199,7 @@ export function AreaContextMenu({ menu, onClose }: AreaContextMenuProps) {
    */
   async function addPickedImages() {
     setOpenSubmenu(null);
+    const owner = getWorkspaceOwner();
     const picked = await open({
       multiple: true,
       directory: false,
@@ -182,26 +209,15 @@ export function AreaContextMenu({ menu, onClose }: AreaContextMenuProps) {
       filters: [{ name: '图片', extensions: IMAGE_CARD_EXTENSIONS }]
     });
     const paths = normalizeOpenResult(picked as string | string[] | null);
-    if (!paths.length) return;
-    await addImagePaths(paths);
-  }
-
-  async function addImagePaths(paths: string[]) {
-    if (!paths.length) return;
+    if (!paths.length || owner !== getWorkspaceOwner()) return;
     // 镜像子目录（开始菜单 / 映射文件夹）的内容来自真实文件夹，配置里没有项目可存，
     // 图片卡片尺寸也就没地方记 —— 退回普通添加。
     if (isStartMenuActive || isMappedActive) {
       await addPaths(paths);
       return;
     }
-    const items = await createShortcutItemsFromPaths(paths);
-    const withSize = items.map((item) => (
-      isImageFilePath(item.path)
-        ? { ...item, imageSize: defaultImageCardSize(), imageFit: 'cover' as const }
-        : item
-    ));
-    addItems(activeGroupId, targetDirectoryId, withSize);
     onClose();
+    await addImageCards(activeGroupId, targetDirectoryId, paths, owner);
   }
 
   /** v193「添加文本框」：在当前子目录放一块可直接双击改字的文本卡片，边框能拖拽改大小。 */
@@ -385,6 +401,13 @@ export function AreaContextMenu({ menu, onClose }: AreaContextMenuProps) {
   }
 
   async function refreshIcons() {
+    if (isHtmlActive) {
+      onClose();
+      await refreshHtmlFolder(activeDirectoryId);
+      const error = useAppStore.getState().htmlError[activeDirectoryId];
+      showLauncherNotice(error ? `刷新 HTML 目录失败：${error}` : '已刷新 HTML 目录');
+      return;
+    }
     if (isStartMenuActive) {
       onClose();
       await refreshStartMenu();
@@ -499,11 +522,35 @@ export function AreaContextMenu({ menu, onClose }: AreaContextMenuProps) {
   }
 
   function viewMenu(scope: 'directory' | 'global') {
-    const current = scope === 'global' ? globalDisplay.viewMode : display.viewMode;
+    const { viewMode: current, autoFillGrid } = scope === 'global' ? globalDisplay : display;
     return (
       <div className="menu-surface directory-submenu small-submenu">
-        <div className="menu-item" onClick={() => setView('grid', scope)}><span>图标网格</span>{current === 'grid' ? <span>✓</span> : <Grid2X2 size={13} />}</div>
-        <div className="menu-item" onClick={() => setView('compact', scope)}><span>紧凑网格</span>{current === 'compact' ? <span>✓</span> : null}</div>
+        {!isHtmlActive && <>
+          <div className="menu-item" onClick={() => setView('grid', scope)}><span>图标网格</span>{current === 'grid' ? <span>✓</span> : <Grid2X2 size={13} />}</div>
+          <div className="menu-item" onClick={() => setView('compact', scope)}><span>紧凑网格</span>{current === 'compact' ? <span>✓</span> : null}</div>
+          <div className="menu-separator" />
+        </>}
+        {hasGrid && activeDirectory && <>
+          <div className="menu-item" role="menuitemcheckbox" aria-checked={autoFillGrid}
+            title="用后面的小卡片填补行尾和矮卡片下方的空位"
+            onClick={(event) => {
+              event.stopPropagation();
+              if (scope === 'global') updateDisplay({ autoFillGrid: !autoFillGrid });
+              else updateDirectoryDisplay(activeDirectoryId, { autoFillGrid: !autoFillGrid });
+              onClose();
+            }}>
+            <span>自动填充空位</span>{autoFillGrid && <span>✓</span>}
+          </div>
+          {scope === 'directory' && activeDirectory.display?.autoFillGrid !== undefined && (
+            <div className="menu-item" onClick={(event) => {
+              event.stopPropagation();
+              updateDirectoryDisplay(activeDirectoryId, { autoFillGrid: undefined });
+              onClose();
+            }}>
+              <span>填充跟随全局（{globalDisplay.autoFillGrid ? '开' : '关'}）</span>
+            </div>
+          )}
+        </>}
       </div>
     );
   }
@@ -522,13 +569,13 @@ export function AreaContextMenu({ menu, onClose }: AreaContextMenuProps) {
   }
 
   const showPasteSection = show('paste');
-  const canPaste = itemClipboard.length > 0 && activeKind !== 'notes' && !isStartMenuActive && !isMappedActive && !isHtmlActive && Boolean(targetDirectoryId);
-  const showAddSystemItem = show('addSystem') && !isStartMenuActive && !isMappedActive && !isHtmlActive;
-  const showAddSection = show('createDirectory') || show('addFile') || show('addFolder') || show('addImage') || show('addText') || show('addExe') || show('addUrl') || showAddSystemItem || show('linkGroup');
-  const showLocalDisplaySection = show('iconSize') || show('viewMode') || show('sortMode') || show('directoryColumns');
+  const canPaste = showPasteSection && itemClipboard.length > 0;
+  const showAddSection = show('createDirectory') || show('linkDirectory') || show('addFile') || show('addFolder') || show('addImage') || show('addText') || show('addExe') || show('addUrl') || show('addSystem') || show('linkGroup');
+  const showLocalDisplaySection = show('iconSize') || show('viewMode') || show('sortMode') || show('directoryColumns') || show('sidebarFullNames');
   const showGlobalDisplaySection = show('globalIconSize') || show('globalViewMode') || show('globalSortMode');
   const showMaintenanceSection = show('refreshIcons');
   const hasAnyVisibleItem = showPasteSection || showAddSection || showLocalDisplaySection || showGlobalDisplaySection || showMaintenanceSection;
+  const activeKindLabel = activeDirectory ? (getDirectoryKindLabel(activeDirectory) ?? '普通子目录') : '未选择子目录';
 
   return (
     <>
@@ -539,15 +586,22 @@ export function AreaContextMenu({ menu, onClose }: AreaContextMenuProps) {
       onMouseDown={(event) => event.stopPropagation()}
       onContextMenu={(event) => event.preventDefault()}
     >
+      <MenuScroll fitSubmenus={fitSubmenus} dismiss={() => setOpenSubmenu(null)}>
       {experience.showContextMenuDirectoryHeader && activeDirectory && (
         <div className="context-menu-directory-heading" title={activeDirectory.name}>
-          <span>当前子目录</span>
+          <span>{isSidebarMenu ? '侧栏空白 · 当前子目录' : '当前子目录'}</span>
           <strong>{activeDirectory.name}</strong>
+          <small>{activeKindLabel}</small>
         </div>
       )}
+      {showPasteSection && <ContextMenuSectionLabel>项目剪贴板</ContextMenuSectionLabel>}
       {show('paste') && <div className={`menu-item ${canPaste ? '' : 'disabled'}`} onMouseEnter={() => setOpenSubmenu(null)} onClick={() => canPaste && pasteItems()}><span>粘贴项目{itemClipboard.length ? `（${itemClipboard.length} 项）` : ''}</span><ClipboardPaste size={15} /></div>}
       {showPasteSection && showAddSection && <div className="menu-separator" />}
-      {show('createDirectory') && <div className={`menu-item with-submenu ${activeKind === 'all' ? 'disabled' : ''}`} onMouseEnter={() => activeKind !== 'all' && setOpenSubmenu('directory')} onClick={() => activeKind !== 'all' && setOpenSubmenu((value) => value === 'directory' ? null : 'directory')}>
+      {showAddSection && <ContextMenuSectionLabel>{isSidebarMenu ? '目录结构' : '添加内容'}</ContextMenuSectionLabel>}
+      {!isSidebarMenu && activeKind === 'all' && target && (showPasteSection || showAddSection) && (
+        <div className="menu-empty-hint">添加到「{target.name}」</div>
+      )}
+      {show('createDirectory') && <div className="menu-item with-submenu" onMouseEnter={() => setOpenSubmenu('directory')} onClick={() => setOpenSubmenu('directory')}>
         <span>新建子目录</span><ChevronRight size={14} />
         {openSubmenu === 'directory' && (
           <div className="menu-surface directory-submenu small-submenu">
@@ -576,6 +630,7 @@ export function AreaContextMenu({ menu, onClose }: AreaContextMenuProps) {
             >
               <span>HTML 目录子目录</span><FileCode2 size={13} />
             </div>
+            {show('linkDirectory') && <>
             <div className="menu-separator" />
             <div
               className="menu-item"
@@ -584,17 +639,19 @@ export function AreaContextMenu({ menu, onClose }: AreaContextMenuProps) {
             >
               <span>链接子目录…</span><Link2 size={13} />
             </div>
+            </>}
           </div>
         )}
       </div>}
+      {show('linkDirectory') && !show('createDirectory') && <div className="menu-item" onMouseEnter={() => setOpenSubmenu(null)} onClick={() => void addLinkedSubdirectory()}><span>链接子目录…</span><Link2 size={15} /></div>}
       {show('linkGroup') && <div className="menu-item" onMouseEnter={() => setOpenSubmenu(null)} onClick={() => void addLinkedParent()}><span>链接父目录…</span><FolderSymlink size={15} /></div>}
-      {show('addFile') && !isHtmlActive && <div className="menu-item" onMouseEnter={() => setOpenSubmenu(null)} onClick={() => addPickedPaths(false)}><span>添加文件</span><FilePlus2 size={15} /></div>}
-      {show('addFolder') && !isHtmlActive && <div className="menu-item" onMouseEnter={() => setOpenSubmenu(null)} onClick={() => addPickedPaths(true)}><span>添加文件夹</span><FolderPlus size={15} /></div>}
-      {show('addImage') && !isHtmlActive && <div className="menu-item" title="选几张图片，卡片会直接显示图片本身；拖卡片边框或四角可以改大小" onMouseEnter={() => setOpenSubmenu(null)} onClick={() => void addPickedImages()}><span>添加图片</span><ImagePlus size={15} /></div>}
-      {show('addText') && !isHtmlActive && !isStartMenuActive && !isMappedActive && <div className="menu-item" title="放一块文本卡片：单击复制正文、双击直接改字，拖边框或四角可以改大小" onMouseEnter={() => setOpenSubmenu(null)} onClick={addTextBox}><span>添加文本框</span><Type size={15} /></div>}
-      {show('addExe') && !isHtmlActive && <div className="menu-item" title="不用翻文件夹：点一下就开始拾取，把光标移到目标程序上再点一下即可" onMouseEnter={() => setOpenSubmenu(null)} onClick={openExePick}><span>添加EXE</span><Crosshair size={15} /></div>}
-      {show('addUrl') && !isHtmlActive && <div className="menu-item" onMouseEnter={() => setOpenSubmenu(null)} onClick={addUrl}><span>添加网址</span><Globe size={15} /></div>}
-      {showAddSystemItem && <div className="menu-item with-submenu" onMouseEnter={() => setOpenSubmenu('system')} onClick={() => setOpenSubmenu((value) => value === 'system' ? null : 'system')}>
+      {show('addFile') && <div className="menu-item" onMouseEnter={() => setOpenSubmenu(null)} onClick={() => addPickedPaths(false)}><span>添加文件</span><FilePlus2 size={15} /></div>}
+      {show('addFolder') && <div className="menu-item" onMouseEnter={() => setOpenSubmenu(null)} onClick={() => addPickedPaths(true)}><span>添加文件夹</span><FolderPlus size={15} /></div>}
+      {show('addImage') && <div className="menu-item" title="选几张图片，卡片会直接显示图片本身；拖卡片边框或四角可以改大小" onMouseEnter={() => setOpenSubmenu(null)} onClick={() => void addPickedImages()}><span>添加图片</span><ImagePlus size={15} /></div>}
+      {show('addText') && <div className="menu-item" title="放一块文本卡片：单击复制正文、双击直接改字，拖边框或四角可以改大小" onMouseEnter={() => setOpenSubmenu(null)} onClick={addTextBox}><span>添加文本框</span><Type size={15} /></div>}
+      {show('addExe') && <div className="menu-item" title="不用翻文件夹：点一下就开始拾取，把光标移到目标程序上再点一下即可" onMouseEnter={() => setOpenSubmenu(null)} onClick={openExePick}><span>添加EXE</span><Crosshair size={15} /></div>}
+      {show('addUrl') && <div className="menu-item" onMouseEnter={() => setOpenSubmenu(null)} onClick={addUrl}><span>添加网址</span><Globe size={15} /></div>}
+      {show('addSystem') && <div className="menu-item with-submenu" onMouseEnter={() => setOpenSubmenu('system')} onClick={() => setOpenSubmenu((value) => value === 'system' ? null : 'system')}>
         <span>添加系统功能</span><ChevronRight size={14} />
         {openSubmenu === 'system' && (
           <div className="menu-surface directory-submenu system-tool-submenu">
@@ -611,7 +668,8 @@ export function AreaContextMenu({ menu, onClose }: AreaContextMenuProps) {
           </div>
         )}
       </div>}
-      {showAddSection && showLocalDisplaySection && <div className="menu-separator" />}
+      {(showPasteSection || showAddSection) && showLocalDisplaySection && <div className="menu-separator" />}
+      {showLocalDisplaySection && <ContextMenuSectionLabel>{isSidebarMenu ? '侧栏显示' : '当前页面视图'}</ContextMenuSectionLabel>}
       {show('iconSize') && <div className="menu-item with-submenu" onMouseEnter={() => setOpenSubmenu('icon')} onClick={() => setOpenSubmenu((value) => value === 'icon' ? null : 'icon')}>
         <span>图标大小</span><ChevronRight size={14} />
         {openSubmenu === 'icon' && sizeMenu('directory')}
@@ -631,7 +689,8 @@ export function AreaContextMenu({ menu, onClose }: AreaContextMenuProps) {
       {show('sidebarFullNames') && <div className="menu-item" title="开启后子目录名称完整换行显示，不再省略；也可在设置-字体中修改" onMouseEnter={() => setOpenSubmenu(null)} onClick={() => updateDisplay({ sidebarShowFullNames: !(globalDisplay.sidebarShowFullNames === true) })}>
         <span>完整子目录名称</span>{globalDisplay.sidebarShowFullNames ? <span>✓</span> : <Type size={13} />}
       </div>}
-      {(showAddSection || showLocalDisplaySection) && showGlobalDisplaySection && <div className="menu-separator" />}
+      {(showPasteSection || showAddSection || showLocalDisplaySection) && showGlobalDisplaySection && <div className="menu-separator" />}
+      {showGlobalDisplaySection && <ContextMenuSectionLabel>全局视图</ContextMenuSectionLabel>}
       {show('globalIconSize') && <div className="menu-item with-submenu" onMouseEnter={() => setOpenSubmenu('globalIcon')} onClick={() => setOpenSubmenu((value) => value === 'globalIcon' ? null : 'globalIcon')}>
         <span>统一-图标大小</span><ChevronRight size={14} />
         {openSubmenu === 'globalIcon' && sizeMenu('global')}
@@ -644,9 +703,11 @@ export function AreaContextMenu({ menu, onClose }: AreaContextMenuProps) {
         <span>统一-排序方式</span><ChevronRight size={14} />
         {openSubmenu === 'globalSort' && sortMenu('global')}
       </div>}
-      {(showAddSection || showLocalDisplaySection || showGlobalDisplaySection) && showMaintenanceSection && <div className="menu-separator" />}
-      {show('refreshIcons') && <div className="menu-item" onMouseEnter={() => setOpenSubmenu(null)} onClick={refreshIcons}><span>刷新本页图标</span><RefreshCw size={15} /></div>}
+      {(showPasteSection || showAddSection || showLocalDisplaySection || showGlobalDisplaySection) && showMaintenanceSection && <div className="menu-separator" />}
+      {showMaintenanceSection && <ContextMenuSectionLabel>维护</ContextMenuSectionLabel>}
+      {show('refreshIcons') && <div className="menu-item" onMouseEnter={() => setOpenSubmenu(null)} onClick={refreshIcons}><span>{isHtmlActive ? '刷新 HTML 目录' : isStartMenuActive ? '刷新开始菜单' : isMappedActive ? '刷新映射文件夹' : '刷新本页图标'}</span><RefreshCw size={15} /></div>}
       {!hasAnyVisibleItem && <div className="menu-empty-hint">此菜单项目已全部隐藏，可在设置中恢复</div>}
+      </MenuScroll>
     </div>
     {urlDialogOpen && (
       <div className="url-shortcut-dialog-backdrop" data-no-drag onMouseDown={(event) => { event.stopPropagation(); }} onContextMenu={(event) => event.preventDefault()}>

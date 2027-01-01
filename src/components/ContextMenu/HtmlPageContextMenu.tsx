@@ -9,7 +9,9 @@ import { launchHtmlPage } from '../../lib/launchShortcut';
 import { showLauncherNotice } from '../../lib/notify';
 import { uiAlert, uiConfirm, uiPrompt } from '../../lib/uiDialog';
 import { writeTextToClipboard } from '../../lib/clipboardText';
+import { MenuScroll } from './MenuScroll';
 import { useSmartMenuPosition } from './useSmartMenuPosition';
+import { ContextMenuSectionLabel } from './ContextMenuSectionLabel';
 
 /**
  * v175: HTML 目录里单张页面卡片的右键菜单。
@@ -35,7 +37,7 @@ export function HtmlPageContextMenu({ menu, onClose }: HtmlPageContextMenuProps)
   const forgetHtmlPageConfig = useAppStore((state) => state.forgetHtmlPageConfig);
   const refreshHtmlFolder = useAppStore((state) => state.refreshHtmlFolder);
   const [openSubmenu, setOpenSubmenu] = useState<'color' | null>(null);
-  const { ref, style, submenuClassName } = useSmartMenuPosition(menu.x, menu.y, 8, 300);
+  const { ref, style, submenuClassName, fitSubmenus } = useSmartMenuPosition(menu.x, menu.y, 8, 300);
 
   const directory = useMemo(
     () => groups.flatMap((group) => group.directories).find((entry) => entry.id === menu.directoryId),
@@ -164,6 +166,13 @@ export function HtmlPageContextMenu({ menu, onClose }: HtmlPageContextMenuProps)
       onMouseDown={(event) => event.stopPropagation()}
       onContextMenu={(event) => event.preventDefault()}
     >
+      <MenuScroll fitSubmenus={fitSubmenus} dismiss={() => setOpenSubmenu(null)}>
+      <div className="context-menu-object-heading" title={title}>
+        <span>项目 · HTML 页面</span>
+        <strong>{title}</strong>
+        <small>{directory.name}</small>
+      </div>
+      <ContextMenuSectionLabel>打开</ContextMenuSectionLabel>
       <div className="menu-item" onMouseEnter={() => setOpenSubmenu(null)} onClick={openPage}>
         <span>用默认浏览器打开</span><ExternalLink size={14} />
       </div>
@@ -178,6 +187,7 @@ export function HtmlPageContextMenu({ menu, onClose }: HtmlPageContextMenuProps)
         <span>打开所在文件夹</span><FolderOpen size={14} />
       </div>
       <div className="menu-separator" />
+      <ContextMenuSectionLabel>卡片管理</ContextMenuSectionLabel>
       <div className="menu-item" onMouseEnter={() => setOpenSubmenu(null)} onClick={() => void renamePage()}>
         <span>重命名卡片</span><Pencil size={14} />
       </div>
@@ -247,6 +257,7 @@ export function HtmlPageContextMenu({ menu, onClose }: HtmlPageContextMenuProps)
         {hidden ? <Eye size={14} /> : <EyeOff size={14} />}
       </div>
       <div className="menu-separator" />
+      <ContextMenuSectionLabel>复制</ContextMenuSectionLabel>
       <div className="menu-item" onMouseEnter={() => setOpenSubmenu(null)} onClick={() => void copyText(title, '名称')}>
         <span>复制名称</span><ClipboardCopy size={14} />
       </div>
@@ -254,6 +265,7 @@ export function HtmlPageContextMenu({ menu, onClose }: HtmlPageContextMenuProps)
         <span>复制路径</span><ClipboardCopy size={14} />
       </div>
       <div className="menu-separator" />
+      <ContextMenuSectionLabel>危险操作</ContextMenuSectionLabel>
       <div
         className="menu-item danger"
         title="把这张卡对应的页面文件送进回收站（可从回收站恢复）"
@@ -262,6 +274,7 @@ export function HtmlPageContextMenu({ menu, onClose }: HtmlPageContextMenuProps)
       >
         <span>删除页面</span><Trash2 size={14} />
       </div>
+      </MenuScroll>
     </div>
   );
 }

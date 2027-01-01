@@ -1613,6 +1613,43 @@ body.settings-nav-resizing {
   min-width: 0;
 }
 
+.context-menu-location-guide {
+  margin-top: 10px;
+  padding: 10px 11px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--panel-2), transparent 5%);
+}
+
+.context-menu-location-guide-title {
+  margin-bottom: 8px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.context-menu-location-guide-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 14px;
+}
+
+.context-menu-location-guide-grid > div {
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+
+.context-menu-location-guide-grid strong {
+  font-size: 12px;
+}
+
+.context-menu-location-guide-grid span {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.35;
+}
+
 .context-menu-category-tabs {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -1810,7 +1847,8 @@ body.settings-nav-resizing {
 
 @media (max-width: 760px) {
   .context-menu-settings-list { grid-template-columns: 1fr; }
-  .context-menu-category-tabs { grid-template-columns: 1fr; }
+  .context-menu-category-tabs,
+  .context-menu-location-guide-grid { grid-template-columns: 1fr; }
   .diagnostic-entry { grid-template-columns: 1fr; }
   .diagnostic-jump-button { justify-self: start; }
 }
@@ -3238,6 +3276,12 @@ body.settings-nav-resizing {
 }
 
 /* v132: 设置分类切换过渡；可在“体验 → 设置分类切换动画”中关闭，减少动画时不生效。 */
+.settings-tab-loading {
+  padding: 24px;
+  text-align: center;
+  color: var(--muted);
+}
+
 .settings-tab-pane.animate {
   animation: settings-tab-enter 190ms cubic-bezier(.2, .82, .2, 1);
 }

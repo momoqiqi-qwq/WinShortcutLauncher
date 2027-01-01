@@ -33,6 +33,7 @@ function directoryById(directoryId: string) {
 /** 自定义顺序 zeta → alpha → mike，与按名称（alpha → mike → zeta）故意不同。 */
 function seedCustomOrder() {
   const { group, dir } = activeTarget();
+  useAppStore.getState().clearDirectoryItems(dir.id);
   useAppStore.getState().addItems(group.id, dir.id, [
     makeItem('zeta', 'Zeta', 0),
     makeItem('alpha', 'Alpha', 1),

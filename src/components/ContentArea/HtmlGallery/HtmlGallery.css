@@ -62,6 +62,17 @@
 
 /* ---------- 卡片本体 ---------- */
 
+.html-cards.packed-html {
+  display: block;
+  margin: 2px 2px 22px;
+  padding: 0;
+}
+
+.packed-html > .html-card {
+  min-width: min(160px, 100%);
+  max-width: 100%;
+}
+
 .html-card {
   position: relative;
   display: flex;

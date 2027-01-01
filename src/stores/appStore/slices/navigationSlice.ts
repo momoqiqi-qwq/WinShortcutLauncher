@@ -1,5 +1,6 @@
 import { makeId } from '../../../lib/id';
-import { byOrder, reindex } from '../../../lib/sort';
+import { byOrder, reindex, reorderByIds } from '../../../lib/sort';
+import { mapDirectories } from '../mapDirectories';
 import {
   canPasteDirectoryIntoGroup,
   cloneDirectoryForPaste,
@@ -25,19 +26,6 @@ function withColor<T extends { color?: string }>(target: T, color?: string): T {
   if (color) return { ...target, color };
   const { color: _removed, ...rest } = target;
   return rest as T;
-}
-
-/** 在所有父目录的所有子目录里替换某个子目录，同时保持没有命中的父目录引用不变。 */
-function mapDirectories(groups: Group[], mapper: (directory: Directory) => Directory): Group[] {
-  return groups.map((group) => {
-    let changed = false;
-    const directories = group.directories.map((directory) => {
-      const next = mapper(directory);
-      if (next !== directory) changed = true;
-      return next;
-    });
-    return changed ? { ...group, directories } : group;
-  });
 }
 
 export const createNavigationSlice: AppSliceCreator<NavigationActions> = (set, get) => ({
@@ -300,28 +288,20 @@ export const createNavigationSlice: AppSliceCreator<NavigationActions> = (set, g
       selectedNavTarget: null,
     };
   }),
-  reorderGroups: (groupIds) => set((state) => ({
-    groups: groupIds
-      .map((id, index) => {
-        const group = state.groups.find((entry) => entry.id === id);
-        return group ? { ...group, order: index } : undefined;
-      })
-      .filter(Boolean) as typeof state.groups,
-  })),
-  reorderDirectories: (groupId, directoryIds) => set((state) => ({
-    groups: state.groups.map((group) => {
-      if (group.id !== groupId) return group;
-      return {
-        ...group,
-        directories: directoryIds
-          .map((id, index) => {
-            const dir = group.directories.find((entry) => entry.id === id);
-            return dir ? { ...dir, order: index } : undefined;
-          })
-          .filter(Boolean) as typeof group.directories,
-      };
-    }),
-  })),
+  reorderGroups: (groupIds) => set((state) => {
+    const groups = reorderByIds(state.groups, groupIds);
+    return groups === state.groups ? state : { groups };
+  }),
+  reorderDirectories: (groupId, directoryIds) => set((state) => {
+    const index = state.groups.findIndex((group) => group.id === groupId);
+    if (index < 0) return state;
+    const group = state.groups[index];
+    const directories = reorderByIds(group.directories, directoryIds);
+    if (directories === group.directories) return state;
+    const groups = state.groups.slice();
+    groups[index] = { ...group, directories };
+    return { groups };
+  }),
   setSelectedNavTarget: (selectedNavTarget) => set({ selectedNavTarget, selectedItemIds: [], multiSelectMode: false }),
   copyDirectoryToClipboard: (directoryId) => {
     const state = get();

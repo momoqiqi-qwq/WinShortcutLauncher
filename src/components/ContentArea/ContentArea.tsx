@@ -1,13 +1,14 @@
-import { useEffect, useMemo, type MouseEvent } from 'react';
+import { lazy, memo, Suspense, useEffect, useMemo, type MouseEvent } from 'react';
 import { getEffectiveDisplay, useAppStore } from '../../stores/appStore';
 import { isStartMenuDirectory } from '../../lib/startMenu';
 import { getDirectoryContentKind } from '../../lib/directoryLinks';
 import { getMappedPath, isMappedDirectory } from '../../lib/mappedFolder';
 import { getHtmlPath, isHtmlDirectory } from '../../lib/htmlFolder';
 import type { MirrorKind } from '../../lib/folderMirror';
-import { NoteEditor } from './NoteEditor/NoteEditor';
-import { HtmlGallery } from './HtmlGallery/HtmlGallery';
 import { ShortcutGrid, getContentAreaStyle } from './ShortcutGrid/ShortcutGrid';
+
+const NoteEditor = lazy(() => import('./NoteEditor/NoteEditor').then(m => ({ default: m.NoteEditor })));
+const HtmlGallery = lazy(() => import('./HtmlGallery/HtmlGallery').then(m => ({ default: m.HtmlGallery })));
 
 interface ContentAreaProps {
   onContextMenuItem: (itemId: string, x: number, y: number) => void;
@@ -16,7 +17,7 @@ interface ContentAreaProps {
   onContextMenuHtmlPage: (directoryId: string, pagePath: string, x: number, y: number) => void;
 }
 
-export function ContentArea({ onContextMenuItem, onContextMenuArea, onContextMenuHtmlPage }: ContentAreaProps) {
+export const ContentArea = memo(function ContentArea({ onContextMenuItem, onContextMenuArea, onContextMenuHtmlPage }: ContentAreaProps) {
   const activeGroup = useAppStore((state) => state.getActiveGroup());
   const activeDirectory = useAppStore((state) => state.getActiveDirectory());
   const behavior = useAppStore((state) => state.behavior);
@@ -99,13 +100,15 @@ export function ContentArea({ onContextMenuItem, onContextMenuArea, onContextMen
       }}
       onContextMenu={openAreaMenu}
     >
-      {isNotesDirectory ? (
-        <NoteEditor directory={activeDirectory} />
-      ) : isHtml ? (
-        <HtmlGallery
-          directory={activeDirectory}
-          onContextMenuPage={(pagePath, x, y) => onContextMenuHtmlPage(activeDirectory.id, pagePath, x, y)}
-        />
+      {isNotesDirectory || isHtml ? (
+        <Suspense fallback={<div className="empty-state" role="status">正在加载…</div>}>
+          {isNotesDirectory ? <NoteEditor directory={activeDirectory} /> : (
+            <HtmlGallery
+              directory={activeDirectory}
+              onContextMenuPage={(pagePath, x, y) => onContextMenuHtmlPage(activeDirectory.id, pagePath, x, y)}
+            />
+          )}
+        </Suspense>
       ) : (
         <ShortcutGrid
           activeGroup={activeGroup}
@@ -118,4 +121,4 @@ export function ContentArea({ onContextMenuItem, onContextMenuArea, onContextMen
       )}
     </main>
   );
-}
+});

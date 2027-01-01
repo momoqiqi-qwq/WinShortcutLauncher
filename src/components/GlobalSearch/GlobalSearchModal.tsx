@@ -19,7 +19,7 @@ import {
 } from 'lucide-react';
 import type { GlobalSearchSettings } from '../../utils/v16Types';
 import { normalizeGlobalSearchSettings } from '../../lib/globalSearchSettings';
-import { chooseIconResolveCommand, getCachedIcon, isDirectImageSource, resolveIconDataUrl, setIconParallelTasks, type IconResolveCommand } from '../../lib/iconCache';
+import { chooseIconResolveCommand, getCachedIcon, isDirectImageSource, resolveIconDataUrl, setSearchIconParallelTasks, type IconResolveCommand } from '../../lib/iconCache';
 import type { CommandUsage, ShortcutItem } from '../../types';
 import type { PaletteEntry, PaletteEntryKind } from '../../lib/commandPalette';
 import { canCopyPaletteEntry, canLocatePaletteEntry, getPaletteEntryCopyText, searchPaletteEntries } from '../../lib/commandPalette';
@@ -27,6 +27,7 @@ import { canCopyPaletteEntry, canLocatePaletteEntry, getPaletteEntryCopyText, se
 import { maskPresentationText } from '../../lib/presentationMode';
 import type { GlobalSearchResultView } from '../../lib/globalSearchScope';
 import { useAppStore } from '../../stores/appStore';
+import { whenIconVisible } from '../../lib/iconVisibility';
 import { shortcutMatchesEvent } from '../../lib/keyboardShortcuts';
 import './GlobalSearchModal.css';
 
@@ -81,48 +82,29 @@ const ResultItemIcon = memo(function ResultItemIcon({ item, size, mode }: { item
   const holderRef = useRef<HTMLDivElement>(null);
   const target = useMemo(() => getSearchIconTarget(item, mode), [item.id, item.icon, item.path, item.type, mode]);
   const [visible, setVisible] = useState(false);
-  const [icon, setIcon] = useState(() => target.direct || (target.command && target.path ? getCachedIcon(target.command, target.path) : undefined));
+  const [resolved, setResolved] = useState<{ target: typeof target; url: string }>();
+  const icon = target.direct || (resolved?.target === target ? resolved.url : undefined);
 
   useEffect(() => {
-    const element = holderRef.current;
-    if (!element || typeof IntersectionObserver === 'undefined') {
-      setVisible(true);
-      return;
-    }
-    const root = element.closest('.global-search-results');
-    try {
-      const observer = new IntersectionObserver((records) => {
-        if (records.some((record) => record.isIntersecting)) {
-          setVisible(true);
-          observer.disconnect();
-        }
-      }, { root, rootMargin: '160px 0px' });
-      observer.observe(element);
-      return () => observer.disconnect();
-    } catch {
-      setVisible(true);
-    }
-  }, [item.id]);
+    if (visible || !target.command || !target.path) return;
+    return whenIconVisible(holderRef.current, '.global-search-results', 160, () => setVisible(true));
+  }, [target, visible]);
 
   useEffect(() => {
     let cancelled = false;
-    if (target.direct) {
-      setIcon(target.direct);
-      return;
-    }
     if (!target.command || !target.path || !visible) return;
     const cached = getCachedIcon(target.command, target.path);
     if (cached) {
-      setIcon(cached);
+      setResolved({ target, url: cached });
       return;
     }
     resolveIconDataUrl(target.command, target.path)
       .then((next) => {
-        if (!cancelled && next) setIcon(next);
+        if (!cancelled && next) setResolved({ target, url: next });
       })
       .catch(() => undefined);
     return () => { cancelled = true; };
-  }, [target.direct, target.command, target.path, visible]);
+  }, [target, visible]);
 
   return (
     <div ref={holderRef} className="global-search-icon-holder" style={{ width: size, height: size }}>
@@ -195,20 +177,30 @@ export function GlobalSearchModal({
     if (copiedTimerRef.current) window.clearTimeout(copiedTimerRef.current);
   }, []);
 
-  useEffect(() => setIconParallelTasks(settings.iconParallelTasks ?? 6), [settings.iconParallelTasks]);
   useEffect(() => {
-    const timer = window.setTimeout(() => setDebouncedQuery(query), Math.max(0, settings.debounceMs));
+    if (!open || !settings.enabled) return;
+    setSearchIconParallelTasks(settings.iconParallelTasks ?? 6);
+    return () => setSearchIconParallelTasks();
+  }, [open, settings.enabled, settings.iconParallelTasks]);
+  useEffect(() => {
+    if (query === debouncedQuery) return;
+    const timer = window.setTimeout(() => {
+      setDebouncedQuery(query);
+      setActive(0);
+    }, Math.max(0, settings.debounceMs));
     return () => window.clearTimeout(timer);
-  }, [query, settings.debounceMs]);
+  }, [query, debouncedQuery, settings.debounceMs]);
 
   // v228: 演示模式 —— 结果列表里的便签正文片段、文本框正文（含项目名里的首行）也要一起遮，
   // 否则一开搜索就把整段私密内容列出来了。只遮渲染用的 title / detail，搜索与执行不受影响。
   const presentationMode = useAppStore((state) => state.display.presentationMode === true);
-  const rows = useMemo(() => {
+  const searchableEntries = useMemo(() => {
     // V226: 打开「全配置」时把其它配置的条目并进来；便签正文开关对合并后的整池一起生效。
     const pool = allProfiles && extraEntries?.length ? entries.concat(extraEntries) : entries;
     // usageKey 不带配置前缀，用它判断「便签正文条目」对当前配置和跨配置条目一视同仁。
-    const searchableEntries = searchNotesOnly ? pool.filter((entry) => entry.usageKey.startsWith('note:')) : pool;
+    return searchNotesOnly ? pool.filter((entry) => entry.usageKey.startsWith('note:')) : pool;
+  }, [allProfiles, entries, extraEntries, searchNotesOnly]);
+  const rows = useMemo(() => {
     const matched = searchPaletteEntries(searchableEntries, debouncedQuery, settings, usage);
     if (!presentationMode) return matched;
     return matched.map((row) => {
@@ -224,7 +216,7 @@ export function GlobalSearchModal({
       }
       return row;
     });
-  }, [entries, extraEntries, debouncedQuery, searchNotesOnly, allProfiles, settings, usage, presentationMode]);
+  }, [searchableEntries, debouncedQuery, settings, usage, presentationMode]);
 
   useEffect(() => {
     if (!open) return;
@@ -235,7 +227,7 @@ export function GlobalSearchModal({
     setExecutingId(null);
     window.setTimeout(() => inputRef.current?.focus(), 30);
   }, [open]);
-  useEffect(() => setActive(0), [debouncedQuery, searchNotesOnly]);
+  useEffect(() => setActive(0), [searchNotesOnly]);
   useEffect(() => setActive((value) => rows.length ? Math.min(value, rows.length - 1) : 0), [rows.length]);
   useEffect(() => {
     const row = activeRowRef.current;
@@ -289,28 +281,30 @@ export function GlobalSearchModal({
   }
 
   function handleKeyDown(event: ReactKeyboardEvent<HTMLInputElement>) {
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
     if (shortcutMatchesEvent(closeShortcut, event.nativeEvent)) {
       event.preventDefault();
       event.stopPropagation();
       onClose();
       return;
     }
-    if (event.key === 'ArrowDown') {
-      event.preventDefault();
-      setActive((value) => rows.length ? (value + 1) % rows.length : 0);
-    } else if (event.key === 'ArrowUp') {
-      event.preventDefault();
-      setActive((value) => rows.length ? (value - 1 + rows.length) % rows.length : 0);
-    } else if (event.key === 'Home') {
-      event.preventDefault();
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End', 'Enter'].includes(event.key)) return;
+    event.preventDefault();
+    // 用户输入后立即操作时，屏幕上可能还是上一轮结果。按当前输入定位，不能启动旧项目。
+    const pending = query !== debouncedQuery;
+    const matches = pending ? searchPaletteEntries(searchableEntries, query, settings, usage) : rows;
+    const index = pending ? 0 : active;
+    if (pending) {
+      setDebouncedQuery(query);
       setActive(0);
-    } else if (event.key === 'End') {
-      event.preventDefault();
-      setActive(Math.max(0, rows.length - 1));
-    } else if (event.key === 'Enter' && rows[active]) {
-      event.preventDefault();
-      void requestExecute(rows[active], event.ctrlKey);
     }
+    const count = matches.length;
+    if (!count) return;
+    if (event.key === 'ArrowDown') setActive((index + 1) % count);
+    else if (event.key === 'ArrowUp') setActive((index - 1 + count) % count);
+    else if (event.key === 'Home') setActive(0);
+    else if (event.key === 'End') setActive(count - 1);
+    else if (matches[index]) void requestExecute(matches[index], event.ctrlKey);
   }
 
   function contextLabel() {

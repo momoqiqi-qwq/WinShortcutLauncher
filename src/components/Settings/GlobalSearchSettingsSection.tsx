@@ -555,10 +555,21 @@ export function ImageBrowserSettingsSection({ imageBrowser, onChangeImageBrowser
       <SettingsCollapseBlock
         id="addImage"
         title="添加图片"
-        hint="选图对话框从哪个文件夹开始"
+        hint="自动保留副本和选图默认目录"
         collapsed={collapsedSections.has('addImage')}
         onToggle={() => toggleSection('addImage')}
       >
+        <label className="check-row" data-settings-target="auto-save-image-copy" data-settings-focus="自动保留图片副本">
+          <input
+            type="checkbox"
+            checked={image.autoSaveImageCopy !== false}
+            onChange={(event) => onChangeImageBrowser({ autoSaveImageCopy: event.target.checked })}
+          />
+          自动保留图片副本
+        </label>
+        <p className="settings-hint">
+          新建或更换图片卡片、向图片浏览器添加图片时，Yue 会在本机保存副本。移动或删除原图后仍可预览。移除项目会保留副本。
+        </p>
         <div className="field-row">
           <label>默认目录</label>
           <input

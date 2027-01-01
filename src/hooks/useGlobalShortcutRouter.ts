@@ -4,6 +4,7 @@ import { useImageViewerStore } from '../stores/imageViewerStore';
 import { shortcutMatchesEvent } from '../lib/keyboardShortcuts';
 import { isStartMenuItemId } from '../lib/startMenu';
 import { isMappedItemId } from '../lib/mappedFolder';
+import { localPasteTarget } from '../lib/directoryLinks';
 import { showLauncherNotice } from '../lib/notify';
 import { uiConfirm } from '../lib/uiDialog';
 
@@ -29,28 +30,8 @@ export function useGlobalShortcutRouter({
       return Boolean(element.closest('input, textarea, select, [contenteditable="true"], .edit-dialog, .modal-card, .menu-surface'));
     }
 
-    function visibleItemIds() {
-      const state = useAppStore.getState();
-      const activeDirectory = state.getActiveDirectory();
-      const activeGroup = state.getActiveGroup();
-      if (!activeDirectory) return [];
-      if ((activeDirectory.kind ?? 'normal') === 'startMenu') {
-        return state.startMenuItems.map((item) => item.id);
-      }
-      if ((activeDirectory.kind ?? 'normal') === 'mapped') {
-        return state.getMappedItems(activeDirectory.id).map((item) => item.id);
-      }
-      if ((activeDirectory.kind ?? 'normal') === 'all') {
-        return (activeGroup?.directories ?? [])
-          .filter((dir) => (dir.kind ?? 'normal') === 'normal')
-          .flatMap((dir) => dir.items.map((item) => item.id));
-      }
-      if ((activeDirectory.kind ?? 'normal') !== 'normal') return [];
-      return activeDirectory.items.map((item) => item.id);
-    }
-
     async function handleKeyDown(event: KeyboardEvent) {
-      if (event.defaultPrevented || useImageViewerStore.getState().open) return;
+      if (event.defaultPrevented || document.body.dataset.uiDialogOpen === 'true' || useImageViewerStore.getState().open) return;
       const state = useAppStore.getState();
       const shortcuts = state.shortcuts;
 
@@ -169,9 +150,7 @@ export function useGlobalShortcutRouter({
         if (state.itemClipboard.length > 0) {
           const activeDirectory = state.getActiveDirectory();
           const activeGroup = state.getActiveGroup();
-          const target = (activeDirectory?.kind ?? 'normal') === 'normal'
-            ? activeDirectory
-            : activeGroup?.directories.find((directory) => (directory.kind ?? 'normal') === 'normal');
+          const target = localPasteTarget(activeDirectory, activeGroup);
           if (target) {
             event.preventDefault();
             const isCut = state.itemClipboardMode === 'cut';
@@ -214,7 +193,7 @@ export function useGlobalShortcutRouter({
         return;
       }
       if (shortcutMatchesEvent(shortcuts.selectAllItems, event)) {
-        const ids = visibleItemIds();
+        const ids = state.itemViewOrder;
         if (ids.length) {
           event.preventDefault();
           state.selectItems(ids);

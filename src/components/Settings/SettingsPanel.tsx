@@ -20,31 +20,12 @@ import {
   Type,
   X,
 } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAppStore } from '../../stores/appStore';
 import { filterSettingsEntries, normalizeSettingsQuery } from '../../lib/settingsSearch';
 import { searchSettingsItems, type SettingsSearchItem } from '../../lib/settingsSearchIndex';
 import { formatShortcut, shortcutMatchesEvent } from '../../lib/keyboardShortcuts';
 import { usePresenceTransition } from '../../hooks/usePresenceTransition';
-import { ThemeGallerySection } from './ThemeGallerySection';
-import { InterfaceSettingsSection } from './InterfaceSettingsSection';
-import { FontSettingsSection } from './FontSettingsSection';
-import { IconSettingsSection } from './IconSettingsSection';
-import { RainbowSettingsSection } from './RainbowSettingsSection';
-import { NoteSettingsSection } from './NoteSettingsSection';
-import { BehaviorSettingsSection } from './BehaviorSettingsSection';
-import { DragSettingsSection } from './DragSettingsSection';
-import { WindowBehaviorSettingsSection } from './WindowBehaviorSettingsSection';
-import { ExperienceSettingsSection } from './ExperienceSettingsSection';
-import { NavigationSettingsSection } from './NavigationSettingsSection';
-import { ContextMenuSettingsSection } from './ContextMenuSettingsSection';
-import { ShortcutSettingsSection } from './ShortcutSettingsSection';
-import { DiagnosticsSettingsSection } from './DiagnosticsSettingsSection';
-import { ImageBrowserSettingsSection, SearchSettingsSection, TransferStationSettingsSection } from './GlobalSearchSettingsSection';
-import { AboutSettingsSection } from './AboutSettingsSection';
-import { SponsorSettingsSection } from './SponsorSettingsSection';
-import { DataSettingsSection } from './DataSettingsSection';
-import { GitHubBackupSettingsSection } from './GitHubBackupSettingsSection';
 import { useSettingsPanelLayout } from './useSettingsPanelLayout';
 import { useSettingsNavCursor } from './useSettingsNavCursor';
 import { useSettingsNavResize } from './useSettingsNavResize';
@@ -69,8 +50,44 @@ const tabs: Array<{ id: SettingsTab; label: string; icon: typeof Palette; keywor
 
 const SETTINGS_TAB_STORAGE_KEY = 'yue-launcher-last-settings-tab';
 
+// V296: 页签内容按需加载。设置面板本身只保留导航和布局逻辑，首次打开只解析当前页签。
+const ThemeGallerySection = lazy(() => import('./ThemeGallerySection').then((module) => ({ default: module.ThemeGallerySection })));
+const InterfaceSettingsSection = lazy(() => import('./InterfaceSettingsSection').then((module) => ({ default: module.InterfaceSettingsSection })));
+const FontSettingsSection = lazy(() => import('./FontSettingsSection').then((module) => ({ default: module.FontSettingsSection })));
+const IconSettingsSection = lazy(() => import('./IconSettingsSection').then((module) => ({ default: module.IconSettingsSection })));
+const RainbowSettingsSection = lazy(() => import('./RainbowSettingsSection').then((module) => ({ default: module.RainbowSettingsSection })));
+const NoteSettingsSection = lazy(() => import('./NoteSettingsSection').then((module) => ({ default: module.NoteSettingsSection })));
+const BehaviorSettingsSection = lazy(() => import('./BehaviorSettingsSection').then((module) => ({ default: module.BehaviorSettingsSection })));
+const DragSettingsSection = lazy(() => import('./DragSettingsSection').then((module) => ({ default: module.DragSettingsSection })));
+const WindowBehaviorSettingsSection = lazy(() => import('./WindowBehaviorSettingsSection').then((module) => ({ default: module.WindowBehaviorSettingsSection })));
+const ExperienceSettingsSection = lazy(() => import('./ExperienceSettingsSection').then((module) => ({ default: module.ExperienceSettingsSection })));
+const NavigationSettingsSection = lazy(() => import('./NavigationSettingsSection').then((module) => ({ default: module.NavigationSettingsSection })));
+const ContextMenuSettingsSection = lazy(() => import('./ContextMenuSettingsSection').then((module) => ({ default: module.ContextMenuSettingsSection })));
+const ShortcutSettingsSection = lazy(() => import('./ShortcutSettingsSection').then((module) => ({ default: module.ShortcutSettingsSection })));
+const DiagnosticsSettingsSection = lazy(() => import('./DiagnosticsSettingsSection').then((module) => ({ default: module.DiagnosticsSettingsSection })));
+const SearchSettingsSection = lazy(() => import('./GlobalSearchSettingsSection').then((module) => ({ default: module.SearchSettingsSection })));
+const TransferStationSettingsSection = lazy(() => import('./GlobalSearchSettingsSection').then((module) => ({ default: module.TransferStationSettingsSection })));
+const ImageBrowserSettingsSection = lazy(() => import('./GlobalSearchSettingsSection').then((module) => ({ default: module.ImageBrowserSettingsSection })));
+const AboutSettingsSection = lazy(() => import('./AboutSettingsSection').then((module) => ({ default: module.AboutSettingsSection })));
+const SponsorSettingsSection = lazy(() => import('./SponsorSettingsSection').then((module) => ({ default: module.SponsorSettingsSection })));
+const DataSettingsSection = lazy(() => import('./DataSettingsSection').then((module) => ({ default: module.DataSettingsSection })));
+const GitHubBackupSettingsSection = lazy(() => import('./GitHubBackupSettingsSection').then((module) => ({ default: module.GitHubBackupSettingsSection })));
+
 export function SettingsPanel() {
-  const [activeTab, setActiveTab] = useState<SettingsTab>('general');
+  const [activeTab, setActiveTab] = useState<SettingsTab>(() => {
+    if (useAppStore.getState().experience.rememberSettingsTab) {
+      try {
+        const saved = localStorage.getItem(SETTINGS_TAB_STORAGE_KEY);
+        return tabs.find((tab) => tab.id === saved)?.id ?? 'general';
+      } catch {}
+    }
+    return 'general';
+  });
+  // Suspense 提交实际内容后才允许恢复位置、定位控件。搜索页和占位符不占用分类的滚动记忆。
+  const [mountedTab, setMountedTab] = useState<SettingsTab | null>(null);
+  const paneRef = useCallback((node: HTMLDivElement | null) => {
+    setMountedTab(node ? activeTab : null);
+  }, [activeTab]);
   const [settingsFilter, setSettingsFilter] = useState('');
   const [requestedSection, setRequestedSection] = useState<string | null>(null);
   const [requestedFocusText, setRequestedFocusText] = useState<string | null>(null);
@@ -103,6 +120,7 @@ export function SettingsPanel() {
   const adaptivePanel = behavior.settingsPanelAdaptiveSize !== false;
   const settingsUiScale = display.settingsUiScale ?? display.uiScale ?? 1;
   const normalizedFilter = normalizeSettingsQuery(settingsFilter);
+  const contentReady = !normalizedFilter && mountedTab === activeTab;
   const directlyFilteredTabs = useMemo(() => filterSettingsEntries(tabs, settingsFilter), [settingsFilter]);
   const detailedSearchResults = useMemo(() => searchSettingsItems(settingsFilter, 9), [settingsFilter]);
   const filteredTabs = useMemo(() => {
@@ -125,6 +143,7 @@ export function SettingsPanel() {
     scrollToTop,
   } = useSettingsPanelLayout({
     settingsOpen,
+    contentReady,
     adaptivePanel,
     rememberPanel,
     rememberScrollPosition: experience.rememberSettingsScrollPosition !== false,
@@ -185,13 +204,13 @@ export function SettingsPanel() {
   }, [activeTab, filteredTabs, normalizedFilter]);
 
   useEffect(() => {
-    if (!settingsOpen || !requestedFocusText) return;
+    if (!settingsOpen || !contentReady || !requestedFocusText) return;
     let cancelled = false;
     let focusTimer = 0;
     const focusText = requestedFocusText.trim().toLocaleLowerCase('zh-CN');
 
     const locateTarget = (attempt = 0) => {
-      if (cancelled) return;
+      if (cancelled || attempt > 8) return;
       const root = contentRef.current;
       if (!root) return;
 
@@ -256,7 +275,7 @@ export function SettingsPanel() {
       cancelled = true;
       window.clearTimeout(focusTimer);
     };
-  }, [activeTab, contentRef, experience.reduceMotion, requestedFocusText, requestedSection, requestedTargetId, settingsOpen]);
+  }, [activeTab, contentReady, contentRef, experience.reduceMotion, requestedFocusText, requestedSection, requestedTargetId, settingsOpen]);
 
   function openSearchResult(result: SettingsSearchItem) {
     setRequestedSection(result.section ?? null);
@@ -335,6 +354,20 @@ export function SettingsPanel() {
             checked={checked}
             aria-label="演示模式"
             onChange={(event) => updateDisplay({ presentationMode: event.target.checked })}
+          />
+        </label>
+      );
+    }
+    if (control.kind === 'toggle' && control.setting === 'autoFillGrid') {
+      const checked = display.autoFillGrid === true;
+      return (
+        <label className="settings-search-inline-toggle" title="可直接修改，无需进入设置分类">
+          <span>{checked ? '已开启' : '已关闭'}</span>
+          <input
+            type="checkbox"
+            checked={checked}
+            aria-label="自动填充空位"
+            onChange={(event) => updateDisplay({ autoFillGrid: event.target.checked })}
           />
         </label>
       );
@@ -521,28 +554,30 @@ export function SettingsPanel() {
                 )}
               </section>
             ) : (
-              <div key={activeTab} className={`settings-tab-pane ${experience.settingsTabAnimation !== false && !experience.reduceMotion ? 'animate' : ''}`}>
-            {activeTab === 'general' && <ThemeGallerySection currentTheme={currentTheme} onSelectTheme={(theme) => setTheme(theme.id)} />}
-            {activeTab === 'interface' && <InterfaceSettingsSection requestedSection={requestedSection} onRequestedSectionHandled={() => setRequestedSection(null)} />}
-            {activeTab === 'font' && <FontSettingsSection />}
-            {activeTab === 'icons' && <IconSettingsSection />}
-            {activeTab === 'rainbow' && <RainbowSettingsSection rainbow={rainbow} onChangeRainbow={updateRainbow} />}
-            {activeTab === 'notes' && <NoteSettingsSection notes={notes} onChangeNotes={updateNoteSettings} />}
-            {activeTab === 'behavior' && <BehaviorSettingsSection />}
-            {activeTab === 'drag' && <DragSettingsSection />}
-            {activeTab === 'window' && <WindowBehaviorSettingsSection />}
-            {activeTab === 'experience' && <ExperienceSettingsSection />}
-            {activeTab === 'navigation' && <NavigationSettingsSection />}
-            {activeTab === 'contextMenus' && <ContextMenuSettingsSection />}
-            {activeTab === 'shortcuts' && <ShortcutSettingsSection />}
-            {activeTab === 'diagnostics' && <DiagnosticsSettingsSection />}
-            {activeTab === 'search' && <SearchSettingsSection globalSearch={globalSearch} display={display} onChangeGlobalSearch={updateGlobalSearch} onChangeDisplay={updateDisplay} />}
-            {activeTab === 'transfer' && <TransferStationSettingsSection transferStation={transferStation} onChangeTransferStation={updateTransferStation} />}
-            {activeTab === 'image' && <ImageBrowserSettingsSection imageBrowser={imageBrowser} onChangeImageBrowser={updateImageBrowser} />}
-            {activeTab === 'about' && <AboutSettingsSection />}
-            {activeTab === 'sponsor' && <SponsorSettingsSection />}
-            {activeTab === 'data' && <><DataSettingsSection onReset={() => setActiveTab('general')} /><GitHubBackupSettingsSection /></>}
-              </div>
+              <Suspense key={activeTab} fallback={<div className="settings-tab-loading" role="status">正在加载设置…</div>}>
+                <div ref={paneRef} className={`settings-tab-pane ${experience.settingsTabAnimation !== false && !experience.reduceMotion ? 'animate' : ''}`}>
+                  {activeTab === 'general' && <ThemeGallerySection currentTheme={currentTheme} onSelectTheme={(theme) => setTheme(theme.id)} />}
+                  {activeTab === 'interface' && <InterfaceSettingsSection requestedSection={requestedSection} onRequestedSectionHandled={() => setRequestedSection(null)} />}
+                  {activeTab === 'font' && <FontSettingsSection />}
+                  {activeTab === 'icons' && <IconSettingsSection />}
+                  {activeTab === 'rainbow' && <RainbowSettingsSection rainbow={rainbow} onChangeRainbow={updateRainbow} />}
+                  {activeTab === 'notes' && <NoteSettingsSection notes={notes} onChangeNotes={updateNoteSettings} />}
+                  {activeTab === 'behavior' && <BehaviorSettingsSection />}
+                  {activeTab === 'drag' && <DragSettingsSection />}
+                  {activeTab === 'window' && <WindowBehaviorSettingsSection />}
+                  {activeTab === 'experience' && <ExperienceSettingsSection />}
+                  {activeTab === 'navigation' && <NavigationSettingsSection />}
+                  {activeTab === 'contextMenus' && <ContextMenuSettingsSection />}
+                  {activeTab === 'shortcuts' && <ShortcutSettingsSection />}
+                  {activeTab === 'diagnostics' && <DiagnosticsSettingsSection />}
+                  {activeTab === 'search' && <SearchSettingsSection globalSearch={globalSearch} display={display} onChangeGlobalSearch={updateGlobalSearch} onChangeDisplay={updateDisplay} />}
+                  {activeTab === 'transfer' && <TransferStationSettingsSection transferStation={transferStation} onChangeTransferStation={updateTransferStation} />}
+                  {activeTab === 'image' && <ImageBrowserSettingsSection imageBrowser={imageBrowser} onChangeImageBrowser={updateImageBrowser} />}
+                  {activeTab === 'about' && <AboutSettingsSection />}
+                  {activeTab === 'sponsor' && <SponsorSettingsSection />}
+                  {activeTab === 'data' && <><DataSettingsSection onReset={() => setActiveTab('general')} /><GitHubBackupSettingsSection /></>}
+                </div>
+              </Suspense>
             )}
           </div>
         </div>

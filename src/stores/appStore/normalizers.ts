@@ -298,6 +298,7 @@ export function normalizeImageBrowserSettings(value?: unknown): ImageBrowserSett
     showActiveActions: merged.showActiveActions !== false,
     // v249：添加图片的默认目录。'' 就是「不指定」，让系统对话框自己决定；非字符串按默认目录处理。
     addImageDir: typeof merged.addImageDir === 'string' ? merged.addImageDir.trim() : DEFAULT_IMAGE_BROWSER_SETTINGS.addImageDir,
+    autoSaveImageCopy: merged.autoSaveImageCopy !== false,
     // v232：取字引擎。老配置里没有这两个字段，默认还是本地 PP-OCR。
     ocrEngine: merged.ocrEngine === 'quicker' ? 'quicker' : 'local',
     quickerOcr: normalizeQuickerOcr(merged.quickerOcr),
@@ -821,6 +822,8 @@ export function normalizeDisplay(value?: unknown): DisplaySettings {
     settingsFontSize: Math.round(clampDisplayNumber(display?.settingsFontSize, 9, 20, defaultDisplay.settingsFontSize)),
     showFullItemName: display?.showFullItemName === true,
     presentationMode: display?.presentationMode === true,
+    // 旧配置没有记录关闭的原因，已有布尔值一律保留；缺省时使用新版默认值。
+    autoFillGrid: typeof display.autoFillGrid === 'boolean' ? display.autoFillGrid : defaultDisplay.autoFillGrid,
     uiScale: normalizeUiScale(legacyScale ?? mainUiScale),
     mainUiScale: normalizeUiScale(mainUiScale),
     settingsUiScale: normalizeUiScale(settingsUiScale),

@@ -83,6 +83,7 @@ function readScrollPositions(): Record<string, number> {
 
 interface UseSettingsPanelLayoutOptions {
   settingsOpen: boolean;
+  contentReady: boolean;
   adaptivePanel: boolean;
   rememberPanel: boolean;
   rememberScrollPosition: boolean;
@@ -105,6 +106,7 @@ interface UseSettingsPanelLayoutResult {
 
 export function useSettingsPanelLayout({
   settingsOpen,
+  contentReady,
   adaptivePanel,
   rememberPanel,
   rememberScrollPosition,
@@ -113,8 +115,8 @@ export function useSettingsPanelLayout({
 }: UseSettingsPanelLayoutOptions): UseSettingsPanelLayoutResult {
   const panelRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
-  const previousTabRef = useRef(activeTab);
-  const scrollPositionsRef = useRef<Record<string, number>>(readScrollPositions());
+  const [initialScrollPositions] = useState(readScrollPositions);
+  const scrollPositionsRef = useRef(initialScrollPositions);
   // 首帧就使用与当前模式一致的 rect：自适应/默认尺寸模式若先渲染 localStorage 里的旧 rect
   // 再在 effect 中纠正，会造成打开设置时可见的位置和尺寸跳动。
   const [panelRect, setPanelRect] = useState<SettingsPanelRect>(() => {
@@ -196,7 +198,7 @@ export function useSettingsPanelLayout({
   useLayoutEffect(() => {
     if (!settingsOpen || !panelRef.current) return;
     syncOuterOverflow();
-  }, [activeTab, settingsOpen, syncOuterOverflow, viewportState.needsHorizontalScroll, viewportState.needsVerticalScroll]);
+  }, [activeTab, contentReady, settingsOpen, syncOuterOverflow, viewportState.needsHorizontalScroll, viewportState.needsVerticalScroll]);
 
   useEffect(() => {
     if (!settingsOpen || !panelRef.current) return;
@@ -232,28 +234,22 @@ export function useSettingsPanelLayout({
   useLayoutEffect(() => {
     if (!settingsOpen || !contentRef.current) return;
     const element = contentRef.current;
-    const previousTab = previousTabRef.current;
-    if (previousTab !== activeTab && rememberScrollPosition) {
-      scrollPositionsRef.current[previousTab] = element.scrollTop;
+    if (!contentReady) {
+      element.scrollTop = 0;
+      setShowBackToTop(false);
+      return;
+    }
+    const nextTop = rememberScrollPosition ? scrollPositionsRef.current[activeTab] ?? 0 : 0;
+    element.scrollTop = nextTop;
+    setShowBackToTop(element.scrollTop > 240);
+    if (!rememberScrollPosition) return;
+    // 离开分类时 DOM 可能已经换成短占位符，只保存滚动事件记录的实际位置。
+    return () => {
       try {
         localStorage.setItem(PANEL_SCROLL_STORAGE_KEY, JSON.stringify(scrollPositionsRef.current));
       } catch {}
-    }
-    previousTabRef.current = activeTab;
-    const nextTop = rememberScrollPosition ? scrollPositionsRef.current[activeTab] ?? 0 : 0;
-    element.scrollTop = nextTop;
-    setShowBackToTop(nextTop > 240);
-  }, [activeTab, rememberScrollPosition, settingsOpen]);
-
-  useEffect(() => {
-    if (settingsOpen) return;
-    const element = contentRef.current;
-    if (!element || !rememberScrollPosition) return;
-    scrollPositionsRef.current[activeTab] = element.scrollTop;
-    try {
-      localStorage.setItem(PANEL_SCROLL_STORAGE_KEY, JSON.stringify(scrollPositionsRef.current));
-    } catch {}
-  }, [activeTab, rememberScrollPosition, settingsOpen]);
+    };
+  }, [activeTab, contentReady, rememberScrollPosition, settingsOpen]);
 
   const startPanelDrag = useCallback((event: ReactMouseEvent<HTMLElement>) => {
     if (event.button !== 0 || !panelRef.current || adaptivePanel) return;
@@ -282,9 +278,9 @@ export function useSettingsPanelLayout({
   const handleContentScroll = useCallback((event: ReactUIEvent<HTMLDivElement>) => {
     const top = event.currentTarget.scrollTop;
     setShowBackToTop(top > 240);
-    if (!rememberScrollPosition) return;
+    if (!settingsOpen || !contentReady || !rememberScrollPosition) return;
     scrollPositionsRef.current[activeTab] = top;
-  }, [activeTab, rememberScrollPosition]);
+  }, [activeTab, contentReady, rememberScrollPosition, settingsOpen]);
 
   const scrollToTop = useCallback(() => {
     contentRef.current?.scrollTo({ top: 0, behavior: 'smooth' });

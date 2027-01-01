@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent as ReactDragEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import { open } from '@tauri-apps/plugin-dialog';
 import { pictureDialogDefaultPath } from '../../lib/imageDialog';
+import { getWorkspaceOwner } from '../../lib/configProfiles';
+import { addBrowserImages } from '../../lib/imageImport';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
@@ -37,15 +39,14 @@ function rememberImageData(key: string, value: string) {
   }
 }
 
-function loadImageDataUrl(item: ImageBrowserItem) {
-  if (item.dataUrl?.startsWith('data:image/')) return Promise.resolve(item.dataUrl);
-  const key = item.path.trim();
+function loadImageDataUrl(path: string) {
+  const key = path.trim();
   if (!key) return Promise.resolve('');
   const cached = imageDataCache.get(key);
   if (cached) return Promise.resolve(cached);
   const running = imageDataInflight.get(key);
   if (running) return running;
-  const promise = invoke<string>('read_icon_as_data_url', { path: item.path })
+  const promise = invoke<string>('read_icon_as_data_url', { path: key })
     .then((value) => {
       if (value) rememberImageData(key, value);
       return value || '';
@@ -96,16 +97,16 @@ function createImageItem(path: string, groupId: string): ImageBrowserItem | null
   };
 }
 
-function mergeImages(oldItems: ImageBrowserItem[], paths: string[], groupId: string) {
-  const exists = new Set(oldItems.map((x) => x.path.toLowerCase()));
-  const next = [...oldItems];
+function importImages(paths: string[], groupId: string, owner = getWorkspaceOwner()) {
+  const exists = new Set(useAppStore.getState().imageBrowserItems.map((x) => x.path.toLowerCase()));
+  const next: ImageBrowserItem[] = [];
   for (const raw of paths) {
     const item = createImageItem(raw, groupId);
     if (!item || exists.has(item.path.toLowerCase())) continue;
     next.push(item);
     exists.add(item.path.toLowerCase());
   }
-  return next;
+  return addBrowserImages(next, groupId, owner);
 }
 
 function normalizeGroups(settings: ImageBrowserSettings): ImageBrowserGroup[] {
@@ -172,9 +173,10 @@ function cropRectArea(rect?: CropRect | null) {
 }
 
 function useImageDataUrl(item?: ImageBrowserItem, enabled = true) {
+  const previewPath = typeof item?.copyPath === 'string' && item.copyPath ? item.copyPath : item?.path;
   const [dataUrl, setDataUrl] = useState<string | undefined>(() => {
     if (!item || !enabled) return undefined;
-    return item.dataUrl?.startsWith('data:image/') ? item.dataUrl : imageDataCache.get(item.path.trim());
+    return item.dataUrl?.startsWith('data:image/') ? item.dataUrl : imageDataCache.get(previewPath?.trim() ?? '');
   });
   useEffect(() => {
     let cancelled = false;
@@ -186,17 +188,19 @@ function useImageDataUrl(item?: ImageBrowserItem, enabled = true) {
       setDataUrl(item.dataUrl);
       return;
     }
-    const cached = imageDataCache.get(item.path.trim());
+    const path = previewPath || item.path;
+    const cached = imageDataCache.get(path.trim());
     if (cached) {
       setDataUrl(cached);
       return;
     }
     setDataUrl(undefined);
-    loadImageDataUrl(item).then((value) => {
+    void loadImageDataUrl(path).then(async (value) => {
+      if (!value && !cancelled && path !== item.path) value = await loadImageDataUrl(item.path);
       if (!cancelled && value) setDataUrl(value);
     });
     return () => { cancelled = true; };
-  }, [enabled, item?.id, item?.path, item?.dataUrl]);
+  }, [enabled, item?.id, item?.path, previewPath, item?.dataUrl]);
   return dataUrl;
 }
 
@@ -295,7 +299,7 @@ export function ImageBrowserPanel({ openPanel, items, settings: settingsPatch, o
       if (payload.type === 'drop') {
         setDragOver(false);
         const droppedPaths: string[] = payload.paths || [];
-        if (droppedPaths.length) onChange(mergeImages(items, droppedPaths, activeGroupId));
+        if (droppedPaths.length) void importImages(droppedPaths, activeGroupId);
       }
     }).then((fn) => {
       if (disposed) fn();
@@ -312,7 +316,7 @@ export function ImageBrowserPanel({ openPanel, items, settings: settingsPatch, o
     void listen<NativeExternalDropPayload>(NATIVE_EXTERNAL_DROP_EVENT, ({ payload }) => {
       setDragOver(false);
       const droppedPaths = (payload.paths || []).filter(Boolean);
-      if (droppedPaths.length) onChange(mergeImages(items, droppedPaths, activeGroupId));
+      if (droppedPaths.length) void importImages(droppedPaths, activeGroupId);
     }).then((fn) => {
       if (disposed) fn();
       else unlistenNativeDrop = fn;
@@ -324,7 +328,7 @@ export function ImageBrowserPanel({ openPanel, items, settings: settingsPatch, o
       unlistenNativeDrop?.();
       unlistenNativeState?.();
     };
-  }, [openPanel, settings.acceptExternalDrops, items, onChange, activeGroupId]);
+  }, [openPanel, settings.acceptExternalDrops, activeGroupId]);
 
   if (!presence.rendered) return null;
 
@@ -434,6 +438,7 @@ export function ImageBrowserPanel({ openPanel, items, settings: settingsPatch, o
   }
 
   async function addImages() {
+    const owner = getWorkspaceOwner();
     const selected = await open({
       multiple: true,
       directory: false,
@@ -442,7 +447,7 @@ export function ImageBrowserPanel({ openPanel, items, settings: settingsPatch, o
       filters: [{ name: '图片', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'svg', 'ico', 'tif', 'tiff', 'avif'] }]
     });
     const list = Array.isArray(selected) ? selected : selected ? [selected] : [];
-    if (list.length) onChange(mergeImages(items, list as string[], activeGroupId));
+    if (list.length) await importImages(list, activeGroupId, owner);
   }
 
   async function copyAllToFolder() {
@@ -677,7 +682,7 @@ export function ImageBrowserPanel({ openPanel, items, settings: settingsPatch, o
         setDragOver(false);
         if (!settings.acceptExternalDrops) return;
         const dropped = Array.from(event.dataTransfer.files).map((file: any) => file.path || file.name).filter(Boolean);
-        if (dropped.length) onChange(mergeImages(items, dropped, activeGroupId));
+        if (dropped.length) void importImages(dropped, activeGroupId);
       }}
     >
       <div className="image-browser-panel-resizer" data-no-drag onPointerDown={startPanelResize} title="拖动调整图片浏览器宽度" />
@@ -790,6 +795,9 @@ export function ImageBrowserPanel({ openPanel, items, settings: settingsPatch, o
                       {cropMode && <button onClick={applyCrop} disabled={cropRectArea(cropRect) < 16} title="应用截取"><Check size={16} /></button>}
                       {activeItem.dataUrl && <button onClick={resetActiveCrop} title="还原原图预览">原</button>}
                       <button onClick={() => navigator.clipboard.writeText(activeItem.path)} title="复制路径"><Copy size={16} /></button>
+                      {activeItem.copyPath && (
+                        <button onClick={() => invoke('open_file_location', { path: activeItem.copyPath }).catch(error => uiAlert(String(error)))} title="打开副本所在文件夹">副本</button>
+                      )}
                       <button onClick={() => invoke('launch_item', { path: activeItem.path, asAdmin: false, urlOpenMode: 'default', specifiedBrowserId: '', specifiedProfileId: '', customBrowsers: [] })} title="打开"><ExternalLink size={16} /></button>
                       <button onClick={copyActiveToFolder} title="复制到文件夹"><FolderOpen size={16} /></button>
                       <button onClick={() => remove(activeItem.id)} title="移除"><Trash2 size={16} /></button>

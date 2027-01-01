@@ -1,14 +1,9 @@
-import { useCallback, useEffect, useState, type CSSProperties, type MouseEvent as ReactMouseEvent } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState, type CSSProperties, type MouseEvent as ReactMouseEvent } from 'react';
 import { X } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import { TopBar } from './components/TopBar/TopBar';
 import { Sidebar } from './components/Sidebar/Sidebar';
 import { ContentArea } from './components/ContentArea/ContentArea';
-import { ItemContextMenu } from './components/ContextMenu/ItemContextMenu';
-import { AreaContextMenu } from './components/ContextMenu/AreaContextMenu';
-import { GroupContextMenu } from './components/ContextMenu/GroupContextMenu';
-import { DirectoryContextMenu } from './components/ContextMenu/DirectoryContextMenu';
-import { HtmlPageContextMenu } from './components/ContextMenu/HtmlPageContextMenu';
 import {
   DeferredDropImportDialog,
   DeferredGlobalSearch,
@@ -48,7 +43,11 @@ import { useLinkDropLanding } from './hooks/useLinkDropLanding';
 import { LinkSourcePicker } from './components/LinkSourcePicker/LinkSourcePicker';
 import './components/RainbowEffects/RainbowEffects.css';
 
-
+const ItemContextMenu = lazy(() => import('./components/ContextMenu/ItemContextMenu').then(m => ({ default: m.ItemContextMenu })));
+const AreaContextMenu = lazy(() => import('./components/ContextMenu/AreaContextMenu').then(m => ({ default: m.AreaContextMenu })));
+const GroupContextMenu = lazy(() => import('./components/ContextMenu/GroupContextMenu').then(m => ({ default: m.GroupContextMenu })));
+const DirectoryContextMenu = lazy(() => import('./components/ContextMenu/DirectoryContextMenu').then(m => ({ default: m.DirectoryContextMenu })));
+const HtmlPageContextMenu = lazy(() => import('./components/ContextMenu/HtmlPageContextMenu').then(m => ({ default: m.HtmlPageContextMenu })));
 
 function App() {
   useThemeInstaller();
@@ -150,12 +149,19 @@ function App() {
       : undefined
   ));
 
+  const openSettings = useCallback(() => setSettingsOpen(true), [setSettingsOpen]);
+  const closeContextMenu = useCallback(() => {
+    // 编辑表单与菜单一起挂载，卸载菜单会丢失未提交的输入。
+    if (document.querySelector('.edit-dialog-backdrop, .url-shortcut-dialog-backdrop')) return false;
+    setContextMenu(null);
+    return true;
+  }, []);
   useGlobalShortcutRouter({
-    closeTopOverlay,
+    closeTopOverlay: contextMenu ? closeContextMenu : closeTopOverlay,
     openGlobalSearch,
     openTransferStation,
     openImageBrowser,
-    openSettings: () => setSettingsOpen(true),
+    openSettings,
   });
 
   useEdgeStripStyleSync();
@@ -381,11 +387,13 @@ function App() {
             <span className="special-tag-notice-progress" aria-hidden="true" />
           </div>
         )}
-        {contextMenu?.kind === 'item' && <ItemContextMenu menu={contextMenu} onClose={() => setContextMenu(null)} />}
-        {contextMenu?.kind === 'area' && <AreaContextMenu menu={contextMenu} onClose={() => setContextMenu(null)} />}
-        {contextMenu?.kind === 'group' && <GroupContextMenu menu={contextMenu} onClose={() => setContextMenu(null)} />}
-        {contextMenu?.kind === 'directory' && <DirectoryContextMenu menu={contextMenu} onClose={() => setContextMenu(null)} />}
-        {contextMenu?.kind === 'htmlPage' && <HtmlPageContextMenu menu={contextMenu} onClose={() => setContextMenu(null)} />}
+        <Suspense fallback={null}>
+          {contextMenu?.kind === 'item' && <ItemContextMenu menu={contextMenu} onClose={() => setContextMenu(null)} />}
+          {contextMenu?.kind === 'area' && <AreaContextMenu menu={contextMenu} onClose={() => setContextMenu(null)} />}
+          {contextMenu?.kind === 'group' && <GroupContextMenu menu={contextMenu} onClose={() => setContextMenu(null)} />}
+          {contextMenu?.kind === 'directory' && <DirectoryContextMenu menu={contextMenu} onClose={() => setContextMenu(null)} />}
+          {contextMenu?.kind === 'htmlPage' && <HtmlPageContextMenu menu={contextMenu} onClose={() => setContextMenu(null)} />}
+        </Suspense>
         {dropPaths.length > 0 && (
           <DeferredDropImportDialog
             paths={dropPaths}

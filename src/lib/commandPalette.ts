@@ -4,7 +4,7 @@ import { FONT_PRESETS } from './fontCatalog';
 import { SETTINGS_CATALOG } from './settingsCatalog';
 import { SETTINGS_SEARCH_ITEMS } from './settingsSearchIndex';
 import { themes } from '../themes';
-import { normalizeSearchText, toFullPinyin, toPinyinInitials as toSharedPinyinInitials } from './pinyinSearch';
+import { getPinyin, normalizeSearchText, toPinyinInitials as toSharedPinyinInitials } from './pinyinSearch';
 
 export type PaletteEntryKind = 'item' | 'group' | 'directory' | 'note' | 'setting' | 'command' | 'theme' | 'font';
 
@@ -77,25 +77,24 @@ export function canCopyPaletteEntry(entry: PaletteEntry): boolean {
 
 export const normalizePaletteText = normalizeSearchText;
 export const toPinyinInitials = toSharedPinyinInitials;
+const titleCollator = new Intl.Collator('zh-Hans-CN');
 
 function fuzzySubsequenceScore(value: string, query: string) {
+  if (value.length < query.length) return 0;
   let queryIndex = 0;
   let first = -1;
   let last = -1;
   let consecutive = 0;
   let bestConsecutive = 0;
-  for (let index = 0; index < value.length && queryIndex < query.length; index += 1) {
-    if (value[index] !== query[queryIndex]) {
-      consecutive = 0;
-      continue;
-    }
+  while (queryIndex < query.length) {
+    const index = value.indexOf(query[queryIndex], last + 1);
+    if (index < 0) return 0;
     if (first < 0) first = index;
+    consecutive = index === last + 1 ? consecutive + 1 : 1;
     last = index;
     queryIndex += 1;
-    consecutive += 1;
     bestConsecutive = Math.max(bestConsecutive, consecutive);
   }
-  if (queryIndex !== query.length) return 0;
   const span = Math.max(1, last - first + 1);
   return 120 + bestConsecutive * 22 - (span - query.length) * 4 - first * 2;
 }
@@ -118,11 +117,15 @@ function fieldScore(raw: unknown, query: string, enablePinyin: boolean) {
   let score = fuzzySubsequenceScore(value, query);
   if (enablePinyin) {
     const text = typeof raw === 'string' ? raw : String(raw ?? '');
-    score = Math.max(
-      score,
-      pinyinVariantScore(toFullPinyin(text), query, 1180, 820, 520),
-      pinyinVariantScore(toPinyinInitials(text), query, 1100, 760, 480),
-    );
+    // ASCII 的拼音和首字母都等于规范化文本，重复模糊匹配不会提高得分。
+    if (/[^\x00-\x7f]/.test(text)) {
+      const { full, initials } = getPinyin(text);
+      score = Math.max(
+        score,
+        pinyinVariantScore(full, query, 1180, 820, 520),
+        pinyinVariantScore(initials, query, 1100, 760, 480),
+      );
+    }
   }
   return score;
 }
@@ -140,41 +143,50 @@ function usageBoost(usage: CommandUsage | undefined, preferRecent: boolean, entr
 }
 
 export function scorePaletteEntry(entry: PaletteEntry, rawQuery: string, settings: GlobalSearchSettings, usage?: CommandUsage) {
-  const query = normalizePaletteText(rawQuery);
+  return scoreNormalizedEntry(entry, normalizePaletteText(rawQuery), settings, usage);
+}
+
+function scoreNormalizedEntry(
+  entry: PaletteEntry, query: string, settings: GlobalSearchSettings,
+  usage?: CommandUsage, sharedScores?: Map<string, number>,
+) {
   if (!query) {
     return (entry.favorite ? 1000 : 0) + usageBoost(usage, settings.preferRecent, entry) + (entry.kind === 'command' ? 25 : 0);
   }
-  const weightedFields: Array<[string, number]> = [];
-  const isProjectItem = entry.kind === 'item';
-  if (isProjectItem) {
-    if (settings.searchInName) weightedFields.push([entry.title, 1]);
-    if (settings.searchInGroup && entry.groupName) weightedFields.push([entry.groupName, 0.6]);
-    if (settings.searchInSubGroup && entry.directoryName) weightedFields.push([entry.directoryName, 0.66]);
-    if (entry.item?.type === 'url') {
-      if (settings.searchInUrl) weightedFields.push([entry.detail ?? '', 0.32]);
-    } else if (settings.searchInPath) {
-      weightedFields.push([entry.detail ?? '', 0.32]);
-    }
-  } else if (entry.kind === 'group') {
-    if (settings.searchInGroup) weightedFields.push([entry.title, 1]);
-  } else if (entry.kind === 'directory' || entry.kind === 'note') {
-    if (settings.searchInSubGroup) weightedFields.push([entry.title, 1]);
-    if (settings.searchInGroup && entry.groupName) weightedFields.push([entry.groupName, 0.62]);
-    if (entry.kind === 'note') weightedFields.push([entry.searchText ?? entry.detail ?? '', 0.34]);
-  } else {
-    weightedFields.push([entry.title, 1], [entry.subtitle, 0.58], [entry.detail ?? '', 0.32]);
-  }
-  weightedFields.push(
-    ...entry.keywords.map((keyword) => [keyword, isProjectItem ? 0.28 : 0.52] as [string, number]),
-    ...(entry.aliases ?? []).map((alias) => [alias, 0.92] as [string, number]),
-  );
   let best = 0;
   let total = 0;
-  for (const [field, weight] of weightedFields) {
-    const score = fieldScore(field, query, settings.enablePinyin) * weight;
-    best = Math.max(best, score);
+  // 目录名、类型与关键词在同一次搜索中反复出现；只复用未加权的得分。
+  // 名称和路径通常是唯一值，直接计分，不为每张卡片构造临时字段数组。
+  function add(field: string | undefined, weight: number, shared = false) {
+    if (!field) return;
+    let raw = shared ? sharedScores?.get(field) : undefined;
+    if (raw === undefined) {
+      raw = fieldScore(field, query, settings.enablePinyin);
+      if (shared && sharedScores && sharedScores.size < 2048) sharedScores.set(field, raw);
+    }
+    const score = raw * weight;
+    if (score > best) best = score;
     if (score > 0) total += score * 0.12;
   }
+
+  if (entry.kind === 'item') {
+    if (settings.searchInName) add(entry.title, 1);
+    if (settings.searchInGroup) add(entry.groupName, 0.6, true);
+    if (settings.searchInSubGroup) add(entry.directoryName, 0.66, true);
+    if (entry.item?.type === 'url' ? settings.searchInUrl : settings.searchInPath) add(entry.detail, 0.32);
+  } else if (entry.kind === 'group') {
+    if (settings.searchInGroup) add(entry.title, 1);
+  } else if (entry.kind === 'directory' || entry.kind === 'note') {
+    if (settings.searchInSubGroup) add(entry.title, 1);
+    if (settings.searchInGroup) add(entry.groupName, 0.62, true);
+    if (entry.kind === 'note') add(entry.searchText ?? entry.detail, 0.34);
+  } else {
+    add(entry.title, 1);
+    add(entry.subtitle, 0.58);
+    add(entry.detail, 0.32);
+  }
+  for (const keyword of entry.keywords) add(keyword, entry.kind === 'item' ? 0.28 : 0.52, true);
+  if (entry.aliases) for (const alias of entry.aliases) add(alias, 0.92);
   if (best <= 0) return 0;
   return best + total + usageBoost(usage, settings.preferRecent, entry) + (entry.favorite ? 80 : 0);
 }
@@ -185,11 +197,56 @@ export function searchPaletteEntries(
   settings: GlobalSearchSettings,
   usage: Record<string, CommandUsage>,
 ) {
-  return entries
-    .map((entry) => ({ ...entry, score: scorePaletteEntry(entry, query, settings, usage[entry.usageKey]) }))
-    .filter((entry) => (entry.score ?? 0) > 0)
-    .sort((left, right) => (right.score ?? 0) - (left.score ?? 0) || Number(Boolean(right.favorite)) - Number(Boolean(left.favorite)) || String(left.title ?? '').localeCompare(String(right.title ?? ''), 'zh-Hans-CN'))
-    .slice(0, settings.maxResults);
+  type Scored = { entry: PaletteEntry; score: number; index: number };
+  const compare = (left: Scored, right: Scored) => right.score - left.score
+    || Number(Boolean(right.entry.favorite)) - Number(Boolean(left.entry.favorite))
+    || titleCollator.compare(String(left.entry.title ?? ''), String(right.entry.title ?? ''))
+    || left.index - right.index; // preserve stable ties from the previous full sort
+  const limit = settings.maxResults;
+  const normalized = normalizePaletteText(query);
+  const sharedScores = normalized ? new Map<string, number>() : undefined;
+  const scoreEntry = (entry: PaletteEntry) =>
+    scoreNormalizedEntry(entry, normalized, settings, usage[entry.usageKey], sharedScores);
+  // Keep historical slice semantics for unusual unnormalized caller inputs.
+  if (!Number.isInteger(limit) || limit < 0 || limit >= entries.length) {
+    return entries.map((entry, index) => ({ entry, index, score: scoreEntry(entry) }))
+      .filter(({ score }) => score > 0).sort(compare).slice(0, limit)
+      .map(({ entry, score }) => ({ ...entry, score }));
+  }
+  if (limit === 0) return [];
+
+  // Worst match is at the root. Score every entry, but only retain the best K.
+  // O(N log K) comparisons / O(K) temporary matches rather than sorting N rows.
+  const heap: Scored[] = [];
+  for (let index = 0; index < entries.length; index += 1) {
+    const entry = entries[index];
+    const score = scoreEntry(entry);
+    if (!(score > 0)) continue;
+    const match = { entry, score, index };
+    if (heap.length < limit) {
+      let child = heap.push(match) - 1;
+      while (child > 0) {
+        const parent = (child - 1) >> 1;
+        if (compare(heap[child], heap[parent]) <= 0) break;
+        [heap[parent], heap[child]] = [heap[child], heap[parent]];
+        child = parent;
+      }
+      continue;
+    }
+    if (compare(match, heap[0]) >= 0) continue;
+    heap[0] = match;
+    let parent = 0;
+    while (true) {
+      const left = parent * 2 + 1;
+      const right = left + 1;
+      if (left >= heap.length) break;
+      const child = right < heap.length && compare(heap[right], heap[left]) > 0 ? right : left;
+      if (compare(heap[child], heap[parent]) <= 0) break;
+      [heap[parent], heap[child]] = [heap[child], heap[parent]];
+      parent = child;
+    }
+  }
+  return heap.sort(compare).map(({ entry, score }) => ({ ...entry, score }));
 }
 
 export function buildPaletteEntries(

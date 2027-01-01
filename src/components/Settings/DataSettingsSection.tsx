@@ -1,9 +1,8 @@
-import { invoke } from '@tauri-apps/api/core';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { useEffect, useState } from 'react';
 import { useAppStore } from '../../stores/appStore';
 import type { AppConfig } from '../../types';
-import { getAutoSaveTargetPath, saveConfigToPath } from '../../hooks/useAutoSave';
+import { getAutoSaveTargetPath, resolveAutoSaveTargetPath, saveConfigToPath } from '../../hooks/useAutoSave';
 import { fileNameFromPath, loadImportedConfigFromPath } from '../../lib/importFile';
 import { loadImportRollbackSnapshot, type ImportRollbackSnapshot } from '../../lib/importSnapshot';
 import { showLauncherNotice } from '../../lib/notify';
@@ -39,7 +38,7 @@ export function DataSettingsSection({ onReset }: { onReset?: () => void }) {
 
   async function handleExport() {
     const target = await save({ title: '导出配置', defaultPath: 'yue-launcher-config.json', filters: [{ name: 'JSON', extensions: ['json'] }] });
-    if (target) await invoke('save_config', { config: JSON.stringify(exportConfig(), null, 2), path: target });
+    if (target) await saveConfigToPath(target);
   }
 
   async function handleImport() {
@@ -82,10 +81,11 @@ export function DataSettingsSection({ onReset }: { onReset?: () => void }) {
   }
 
   async function saveNow() {
-    const target = getAutoSaveTargetPath(autoSave.directory, autoSave.fileName);
-    if (!target) return void uiAlert('请先选择自动保存目录');
-    await saveConfigToPath(target);
-    void uiAlert(`已保存到：${target}`);
+    try {
+      const target = await resolveAutoSaveTargetPath(autoSave.directory, autoSave.fileName);
+      await saveConfigToPath(target);
+      void uiAlert(`已保存到：${target}`);
+    } catch (error) { void uiAlert(`保存失败：${String(error)}`); }
   }
 
   async function clearStats() {
@@ -125,10 +125,10 @@ export function DataSettingsSection({ onReset }: { onReset?: () => void }) {
       <div className="settings-subtitle settings-subtitle-spaced">自动保存</div>
       <label className="check-row"><input type="checkbox" checked={autoSave.enabled} onChange={(event) => updateAutoSave({ enabled: event.target.checked })} />开启自动保存数据</label>
       <label className="check-row"><input type="checkbox" checked={autoSave.saveOnExit !== false} onChange={(event) => updateAutoSave({ saveOnExit: event.target.checked })} />退出或关机时再保存一次</label>
-      <div className="field-row"><label>保存目录</label><div className="path-pick-row"><input className="soft-input" value={autoSave.directory} placeholder="选择一个用于自动保存 JSON 的目录" onChange={(event) => updateAutoSave({ directory: event.target.value })} /><button className="btn-secondary" onClick={() => void chooseDirectory()}>浏览</button></div></div>
+      <div className="field-row"><label>保存目录</label><div className="path-pick-row"><input className="soft-input" value={autoSave.directory} placeholder="留空使用此配置专属的本地备份目录" onChange={(event) => updateAutoSave({ directory: event.target.value })} /><button className="btn-secondary" onClick={() => void chooseDirectory()}>浏览</button></div></div>
       <div className="field-row"><label>保存文件名</label><input className="soft-input" value={autoSave.fileName} onChange={(event) => updateAutoSave({ fileName: event.target.value })} /></div>
       <div className="field-row"><label>保存间隔：{autoSave.intervalMinutes} 分钟</label><input type="range" min={1} max={120} step={1} value={autoSave.intervalMinutes} onChange={(event) => updateAutoSave({ intervalMinutes: Number(event.target.value) })} /></div>
-      <p className="settings-hint">当前目标：{getAutoSaveTargetPath(autoSave.directory, autoSave.fileName) || '未选择目录'}。退出/关机保存会尽量在窗口离开前写入最新配置。</p>
+      <p className="settings-hint">当前目标：{getAutoSaveTargetPath(autoSave.directory, autoSave.fileName) || '应用数据目录 / autosaves（每份配置独立）'}。退出/关机保存会尽量在窗口离开前写入最新配置。</p>
       <button className="btn-secondary" onClick={() => void saveNow()}>立即保存一次</button>
 
       {importDraft && (

@@ -59,6 +59,7 @@ export const defaultDisplay: DisplaySettings = {
   itemWidth: 108,
   itemHeight: 116,
   gridGap: 14,
+  autoFillGrid: true,
   viewMode: 'grid',
   sortMode: 'custom',
   menuFontSize: 14,
@@ -211,7 +212,7 @@ export const defaultWindowState: WindowState = {
 };
 
 export const defaultAutoSave: AutoSaveSettings = {
-  enabled: false,
+  enabled: true,
   saveOnExit: true,
   directory: '',
   intervalMinutes: 10,

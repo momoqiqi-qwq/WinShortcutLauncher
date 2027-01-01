@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_GLOBAL_SEARCH_SETTINGS } from '../../../utils/v16Types';
 import { buildPaletteEntries } from '../../../lib/commandPalette';
-import { useAppStore } from '../../appStore';
+import { getEffectiveDisplay, useAppStore } from '../../appStore';
 import { normalizeBehavior, normalizeDisplay, normalizeGroups, normalizeShortcutItem } from '../normalizers';
 import { restorePersistedState } from '../persistence';
 
@@ -186,6 +186,18 @@ describe('persisted shortcut data normalization', () => {
     expect(normalizeDisplay({}).colorfulTextEnabled).toBe(true);
     expect(normalizeDisplay({ colorfulTextEnabled: false }).colorfulTextEnabled).toBe(false);
     expect(normalizeDisplay({ colorfulTextEnabled: 'false' as never }).colorfulTextEnabled).toBe(true);
+  });
+
+  it('defaults to backfilling without overwriting saved global or directory choices', () => {
+    expect(normalizeDisplay({}).autoFillGrid).toBe(true);
+    const global = normalizeDisplay({ autoFillGrid: false });
+    const [override, inherited] = normalizeGroups([{ id: 'g', directories: [
+      { id: 'a', display: { autoFillGrid: true } },
+      { id: 'b', display: { gridGap: 18 } },
+    ] }])[0].directories;
+    expect(getEffectiveDisplay(global, override).autoFillGrid).toBe(true);
+    expect(getEffectiveDisplay(global, inherited).autoFillGrid).toBe(false);
+    expect(getEffectiveDisplay(normalizeDisplay({}), inherited).autoFillGrid).toBe(true);
   });
 
   it('normalizes the saved group order used by the alphabetical-sort restore toggle', () => {

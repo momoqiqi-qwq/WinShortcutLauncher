@@ -1,6 +1,6 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Directory, Group } from '../../../types';
 
 // 菜单要等 useLayoutEffect 量完位置才上桌（SSR 不跑 effect），这里替换成「已就位」。
@@ -44,6 +44,13 @@ const groups: Group[] = [
   },
 ];
 
+let active: Directory = groups[0].directories[0];
+const areaHidden: string[] = [];
+afterEach(() => {
+  active = groups[0].directories[0];
+  areaHidden.length = 0;
+});
+
 // zustand 的 SSR 快照会退回 initialState，所以直接把 store 换成一份固定状态。
 vi.mock('../../../stores/appStore', async () => {
   const state: Record<string, unknown> = {
@@ -51,11 +58,11 @@ vi.mock('../../../stores/appStore', async () => {
     experience: {
       groupContextMenuHiddenItems: [],
       directoryContextMenuHiddenItems: [],
-      areaContextMenuHiddenItems: [],
+      areaContextMenuHiddenItems: areaHidden,
     },
     navigationClipboard: null,
     getActiveGroup: () => groups[0],
-    getActiveDirectory: () => groups[0].directories[0],
+    getActiveDirectory: () => active,
     activeGroupId: 'g-main',
     activeDirectoryId: 'd-local',
     notes: {},
@@ -91,6 +98,40 @@ const { NoteEditor } = await import('../../ContentArea/NoteEditor/NoteEditor');
 function render(node: Parameters<typeof renderToStaticMarkup>[0]) {
   return renderToStaticMarkup(node);
 }
+
+describe('右键菜单按实际内容和操作能力显示', () => {
+  const area = (sidebar = false) => render(createElement(AreaContextMenu, {
+    menu: { kind: 'area', source: sidebar ? 'sidebar' : undefined, x: 8, y: 8 }, onClose: () => {},
+  }));
+
+  it.each(['notes', 'html', 'mapped', 'startMenu'] as const)('链接 %s 不提供普通目录的写入动作', kind => {
+    active = { ...linkDirectory, linkKind: kind, mappedPath: 'mock' };
+    const html = area();
+    expect(html).not.toMatch(/粘贴项目|添加文本框|添加系统功能|添加图片/);
+    if (kind === 'notes' || kind === 'html') {
+      expect(html).not.toMatch(/添加文件|添加网址|图标大小|排序方式/);
+    }
+    if (kind === 'notes') expect(html).not.toMatch(/当前页面视图|刷新本页图标/);
+    if (kind === 'html') expect(html).toMatch(/刷新 HTML 目录/);
+    if (kind === 'startMenu') expect(html).toMatch(/添加网址/);
+  });
+
+  it('仅剩完整名称开关时不显示空菜单提示，链接入口独立控制', () => {
+    areaHidden.push('createDirectory', 'directoryColumns', 'linkDirectory');
+    expect(area(true)).toContain('完整子目录名称');
+    expect(area(true)).not.toMatch(/全部隐藏|链接子目录…/);
+    areaHidden.pop();
+    expect(area(true)).toContain('链接子目录…');
+  });
+
+  it('空普通目录只展示可切换的方向，隐藏清空和无目标的合并项', () => {
+    const html = render(createElement(DirectoryContextMenu, {
+      menu: { kind: 'directory', directoryId: 'd-local', x: 8, y: 8 }, onClose: () => {},
+    }));
+    expect(html).toContain('空子目录切换为便签');
+    expect(html).not.toMatch(/便签切换为普通子目录|清空子目录项目|合并到子目录/);
+  });
+});
 
 describe('右键菜单里的链接入口（渲染级）', () => {
   it('链接便签展示只读全文，普通便签仍能编辑', () => {

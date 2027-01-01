@@ -30,6 +30,9 @@
 
 .ui-dialog-message {
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 55vh;
+  overflow-y: auto;
   line-height: 1.55;
   color: var(--muted, #aaa);
   font-size: 14px;

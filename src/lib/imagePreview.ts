@@ -2,7 +2,7 @@ import { convertFileSrc } from '@tauri-apps/api/core';
 
 import { allowImagePreview, resolveImageCrop } from './imageCard';
 import { isDirectImageSource } from './iconCache';
-import type { ImageViewerEntry } from '../stores/imageViewerStore';
+import { useImageViewerStore, type ImageViewerEntry } from '../stores/imageViewerStore';
 import type { ShortcutItem } from '../types';
 
 /**
@@ -14,27 +14,57 @@ import type { ShortcutItem } from '../types';
  */
 export async function toPreviewSrc(path: string): Promise<string> {
   if (isDirectImageSource(path)) return path;
-  await allowImagePreview(path);
-  return convertFileSrc(path);
+  return convertFileSrc(await allowImagePreview(path));
 }
 
-/**
- * 同目录里的其它图片。
- *
- * 用来支持预览里的 ← / → 翻页：打开时不阻塞首帧，等在看的这张先出来，
- * 再把整组补进列表（失败的单张直接跳过，不影响别人）。
- */
-export async function collectDirectoryPreviews(items: readonly ShortcutItem[]): Promise<ImageViewerEntry[]> {
-  const candidates = items.filter((entry) => !entry.textBox && Boolean(entry.imageSize) && entry.path?.trim());
-  if (candidates.length < 2) return [];
-  const resolved = await Promise.all(candidates.map(async (entry): Promise<ImageViewerEntry | null> => {
-    try {
-      return { src: await toPreviewSrc(entry.path), path: entry.path, name: entry.name || '图片', itemId: entry.id, crop: resolveImageCrop(entry) ?? undefined };
-    } catch {
-      return null;
+function previewEntry(item: ShortcutItem, src: string): ImageViewerEntry {
+  return {
+    src, path: item.path.trim(), name: item.name || '图片', itemId: item.id,
+    crop: resolveImageCrop(item) ?? undefined,
+  };
+}
+
+let previewRequest = 0;
+
+/** 先显示当前卡片。其它图片按路径去重、限并发授权，关闭或另开预览时停止派发。 */
+export async function openCardPreview(item: ShortcutItem, directory?: { kind?: string; items: ShortcutItem[] }) {
+  const request = ++previewRequest;
+  const viewer = useImageViewerStore.getState;
+  const previous = viewer().entries;
+  const path = item.path.trim();
+  const src = await toPreviewSrc(path);
+  if (request !== previewRequest || viewer().entries !== previous) return;
+  const initial = [previewEntry(item, src)];
+  viewer().openAt(initial);
+  const candidates = previewableItemsOfDirectory(directory).filter(
+    (entry) => !entry.textBox && entry.imageSize && entry.path?.trim(),
+  );
+  if (candidates.length < 2 || !candidates.some((entry) => entry.id === item.id && entry.path.trim() === path)) return;
+
+  const sources = new Map<string, string>([[path, src]]);
+  const paths = new Set(candidates.map((entry) => entry.path.trim()));
+  paths.delete(path);
+  const queue = paths.values();
+  const current = () => request === previewRequest && viewer().open && viewer().entries === initial;
+  async function loadNext() {
+    while (current()) {
+      const next = queue.next();
+      if (next.done) break;
+      try {
+        sources.set(next.value, await toPreviewSrc(next.value));
+      } catch {
+        // 单张不可读不影响其它图片翻页。
+      }
     }
-  }));
-  return resolved.filter((entry): entry is ImageViewerEntry => entry !== null);
+  }
+  await Promise.all(Array.from({ length: Math.min(4, paths.size) }, loadNext));
+  if (!current()) return;
+  const entries: ImageViewerEntry[] = [];
+  for (const entry of candidates) {
+    const source = sources.get(entry.path.trim());
+    if (source) entries.push(previewEntry(entry, source));
+  }
+  viewer().replaceEntries(entries);
 }
 
 /** 目录里能进预览的项目（只有普通目录才有意义，开始菜单/映射目录是另一套数据）。 */

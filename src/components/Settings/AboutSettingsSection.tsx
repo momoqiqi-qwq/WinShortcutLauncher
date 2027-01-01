@@ -2,6 +2,7 @@ import { Check, Copy, Download, ExternalLink, FolderOpen, Loader2, RefreshCw, Ro
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { open } from '@tauri-apps/plugin-dialog';
 import { showLauncherNotice } from '../../lib/notify';
+import { prepareForUpdate } from '../../lib/profileSession';
 import { uiConfirm } from '../../lib/uiDialog';
 import { APP_PACKAGE_VERSION } from '../../lib/appVersion';
 import { useAppStore } from '../../stores/appStore';
@@ -36,6 +37,7 @@ export function AboutSettingsSection() {
   const [downloading, setDownloading] = useState(false);
   const [progress, setProgress] = useState<DownloadProgress | null>(null);
   const [savedInstaller, setSavedInstaller] = useState('');
+  const [installerVersion, setInstallerVersion] = useState('');
 
   async function copyProjectUrl() {
     try {
@@ -129,7 +131,7 @@ export function AboutSettingsSection() {
   }
 
   async function handleDownload() {
-    if (!installerAsset) return;
+    if (!installerAsset || !updateInfo?.hasUpdate) return;
     const targetDir = (downloadDir || locations?.defaultDownloadDir || '').trim();
     if (!targetDir) {
       showLauncherNotice('请先选择更新包下载位置');
@@ -144,6 +146,7 @@ export function AboutSettingsSection() {
         directory: targetDir,
         fileName: installerAsset.name,
       });
+      setInstallerVersion(updateInfo.latestVersion);
       setSavedInstaller(saved);
       rememberDir(targetDir);
       showLauncherNotice('更新包下载完成');
@@ -162,6 +165,7 @@ export function AboutSettingsSection() {
     );
     if (!confirmed) return;
     try {
+      await prepareForUpdate(installerVersion);
       await launchInstaller({
         installerPath: savedInstaller,
         installDir: locations?.appDir ?? null,

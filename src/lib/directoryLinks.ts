@@ -51,6 +51,14 @@ export function isMirroredDirectoryId(id: string | undefined): boolean {
   return typeof id === 'string' && id.startsWith(LINKED_DIRECTORY_PREFIX);
 }
 
+/** 只有本地普通目录接受项目剪贴板。“全部”可指向同组第一份可写目录。 */
+export function localPasteTarget(directory?: Directory, group?: Group) {
+  const writable = (dir: Directory) => (dir.kind ?? 'normal') === 'normal'
+    && !isMirroredDirectoryId(dir.id) && !isPendingLinkDirectoryId(dir.id);
+  if (directory?.kind === 'all') return group?.directories.find(writable);
+  return directory && writable(directory) ? directory : undefined;
+}
+
 export function isMirroredItemId(id: string | undefined): boolean {
   return typeof id === 'string' && id.startsWith(LINKED_ITEM_PREFIX);
 }

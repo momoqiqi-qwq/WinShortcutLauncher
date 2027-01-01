@@ -1,7 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { WebviewWindow } from '@tauri-apps/api/webviewWindow';
 import { invoke } from '@tauri-apps/api/core';
-import { PhysicalPosition, PhysicalSize } from '@tauri-apps/api/dpi';
 import { listen } from '@tauri-apps/api/event';
 
 export type StableEdgeDockOptions = {
@@ -53,15 +52,18 @@ type NativeEdgeOptions = {
 
 const EDGE_STRIP_LABEL = 'edge-strip';
 
-async function ensureStripWindow(stripSize: number) {
-  let strip = await WebviewWindow.getByLabel(EDGE_STRIP_LABEL);
-  if (!strip) {
-    strip = new WebviewWindow(EDGE_STRIP_LABEL, {
+let stripCreation: Promise<void> | undefined;
+
+// Rust 负责实际停靠时的尺寸、位置和显隐；配置变化时不把正在使用的条移回原点。
+async function createStripIfMissing(stripSize: number) {
+  if (await WebviewWindow.getByLabel(EDGE_STRIP_LABEL)) return;
+  await new Promise<void>((resolve, reject) => {
+    const strip = new WebviewWindow(EDGE_STRIP_LABEL, {
       url: 'edge-strip.html',
       title: 'edge-strip',
       x: 0,
       y: 0,
-      width: stripSize,
+      width: Math.max(8, Math.round(stripSize)),
       height: 220,
       decorations: false,
       transparent: true,
@@ -72,12 +74,13 @@ async function ensureStripWindow(stripSize: number) {
       visible: false,
       focus: false,
     });
-    await new Promise((resolve) => window.setTimeout(resolve, 200));
-  }
-  await strip.setSize(new PhysicalSize(Math.max(8, Math.round(stripSize)), 220));
-  await strip.setPosition(new PhysicalPosition(0, 0));
-  await strip.hide();
-  return strip;
+    void strip.once('tauri://created', () => resolve()).catch(reject);
+    void strip.once('tauri://error', (event) => reject(event.payload)).catch(reject);
+  });
+}
+
+function ensureStripWindow(stripSize: number) {
+  return stripCreation ??= createStripIfMissing(stripSize).finally(() => { stripCreation = undefined; });
 }
 
 function setDockMode(mode: 'native' | 'disabled') {
@@ -128,7 +131,9 @@ export function useStableEdgeDock(options: StableEdgeDockOptions) {
     async function configure(override: Partial<NativeEdgeOptions> = {}) {
       const current = optionsRef.current;
       try {
-        await ensureStripWindow(current.stripSize ?? stripSize);
+        if (current.enabled && current.useMainWindowStrip === false) {
+          await ensureStripWindow(current.stripSize ?? stripSize);
+        }
         if (disposed) return;
         await invoke('edge_native_configure', {
           options: buildEdgeOptions(current, {

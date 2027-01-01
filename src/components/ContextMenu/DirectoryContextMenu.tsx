@@ -5,6 +5,7 @@ import { ChevronRight, ClipboardPaste, Copy, Eraser, FolderInput, FolderOpen, Fo
 import { useState, type MouseEvent } from 'react';
 import type { ContextMenuState, DirectoryKind } from '../../types';
 import { useAppStore } from '../../stores/appStore';
+import { MenuScroll } from './MenuScroll';
 import { useSmartMenuPosition } from './useSmartMenuPosition';
 import { byOrder } from '../../lib/sort';
 import { uiAlert, uiConfirm, uiPrompt } from '../../lib/uiDialog';
@@ -14,9 +15,11 @@ import { getStartMenuFolder } from '../../lib/startMenu';
 import { getMappedPath, isMappedDirectory, mappedFolderLabel, validateMappedFolder } from '../../lib/mappedFolder';
 import { getHtmlPath, htmlFolderLabel, isHtmlDirectory, validateHtmlFolder } from '../../lib/htmlFolder';
 import { uiPickLinkSource } from '../../lib/linkSourcePicker';
-import { describeLinkSource, parseMirroredDirectoryId } from '../../lib/directoryLinks';
+import { describeLinkSource, getDirectoryContentKind, isMirroredDirectoryId, parseMirroredDirectoryId } from '../../lib/directoryLinks';
 import { getActiveConfigProfileId } from '../../lib/configProfiles';
 import { locateLinkSource } from '../../lib/linkLocate';
+import { getDirectoryKindLabel } from '../../lib/directoryExperience';
+import { ContextMenuSectionLabel } from './ContextMenuSectionLabel';
 
 
 interface DirectoryContextMenuProps {
@@ -59,8 +62,7 @@ export function DirectoryContextMenu({ menu, onClose }: DirectoryContextMenuProp
   const setLinkedSource = useAppStore((state) => state.setLinkedSource);
   const detachLink = useAppStore((state) => state.detachLink);
   const hiddenItems = new Set(experience.directoryContextMenuHiddenItems ?? []);
-  const show = (id: import('../../types').DirectoryContextMenuItemId) => !hiddenItems.has(id);
-  const { ref, style, submenuClassName } = useSmartMenuPosition(menu.x, menu.y, 8, 260);
+  const { ref, style, submenuClassName, fitSubmenus } = useSmartMenuPosition(menu.x, menu.y, 8, 260);
   const [openSubmenu, setOpenSubmenu] = useState<'merge' | 'move' | 'color' | null>(null);
   const group = groups.find((entry) => entry.directories.some((dir) => dir.id === menu.directoryId));
   const directory = group?.directories.find((dir) => dir.id === menu.directoryId);
@@ -69,7 +71,7 @@ export function DirectoryContextMenu({ menu, onClose }: DirectoryContextMenuProp
   const currentGroup = group;
   const currentDirectory = directory;
   const currentKind = currentDirectory.kind ?? 'normal';
-  const isStartMenu = currentKind === 'startMenu' || currentDirectory.linkKind === 'startMenu';
+  const isStartMenu = getDirectoryContentKind(currentDirectory) === 'startMenu';
   const isMapped = isMappedDirectory(currentDirectory);
   const mappedRoot = isMapped ? getMappedPath(currentDirectory) : '';
   const isHtml = isHtmlDirectory(currentDirectory);
@@ -80,8 +82,8 @@ export function DirectoryContextMenu({ menu, onClose }: DirectoryContextMenuProp
   const mergeTargets = currentGroup.directories
     .slice()
     .sort(byOrder)
-    // 映射子目录各自镜像不同文件夹，合并没有意义。
-    .filter((dir) => dir.id !== currentDirectory.id && (dir.kind ?? 'normal') === currentKind && currentKind !== 'all' && currentKind !== 'mapped' && currentKind !== 'link' && currentKind !== 'html');
+    .filter(dir => dir.id !== currentDirectory.id && !isMirroredDirectoryId(dir.id)
+      && (dir.kind ?? 'normal') === currentKind && (currentKind === 'normal' || currentKind === 'notes'));
   const moveTargets = groups.slice().sort(byOrder).filter((entry) => entry.id !== currentGroup.id);
   const canSwitchToNotes = currentKind === 'normal' && currentDirectory.items.length === 0;
   const canSwitchToNormal = currentKind === 'notes';
@@ -93,6 +95,22 @@ export function DirectoryContextMenu({ menu, onClose }: DirectoryContextMenuProp
   const hasLinkNameOverride = isLinked
     ? Boolean(currentDirectory.linkNameOverride)
     : Boolean(mirroredParts && currentGroup.linkDirectoryNames?.[mirroredParts.sourceDirectoryId]);
+  function show(id: import('../../types').DirectoryContextMenuItemId) {
+    if (hiddenItems.has(id)) return false;
+    switch (id) {
+      case 'paste': return !mirroredParts && currentKind === 'normal';
+      case 'clear': return !mirroredParts && currentKind === 'normal' && currentDirectory.items.length > 0;
+      case 'switchToNotes': return !mirroredParts && canSwitchToNotes;
+      case 'switchToNormal': return !mirroredParts && canSwitchToNormal;
+      case 'merge': return !mirroredParts && mergeTargets.length > 0;
+      case 'moveToGroup': return !mirroredParts && moveTargets.length > 0;
+      case 'delete': return !mirroredParts;
+      case 'changeHtmlFolder': return isHtml && !isLinked;
+      case 'changeMappedFolder': return isMapped && !isLinked;
+      case 'linkResetName': return hasLinkNameOverride;
+      default: return true;
+    }
+  }
   const renameTitle = isLinkedNameEditable
     ? '只改启动器里的显示名称，源子目录仍是原来的名字'
     : isStartMenu
@@ -417,11 +435,13 @@ export function DirectoryContextMenu({ menu, onClose }: DirectoryContextMenuProp
     && (show('refreshHtmlFolder') || show('openHtmlFolder') || show('changeHtmlFolder') || show('toggleHtmlPreview') || show('resetHtmlCardSizes'));
   const showMappedSection = isMapped
     && (show('refreshMappedFolder') || show('openMappedFolder') || show('changeMappedFolder'));
-  const showManageSection = show('rename') || show('color') || show('fullNames') || show('merge') || show('switchToNotes') || show('switchToNormal');
+  const showManageSection = show('rename') || show('color') || show('fullNames') || show('linkResetName');
+  const showOrganizeSection = show('merge') || show('switchToNotes') || show('switchToNormal');
   const showLinkSection = isLinked
     && (show('linkRefresh') || show('linkRetarget') || show('linkLocate') || show('linkDetach'));
   const showDangerSection = show('clear') || show('delete');
-  const hasVisibleSection = showClipboardSection || showStartMenuSection || showMappedSection || showHtmlSection || showLinkSection || showManageSection || showDangerSection;
+  const hasVisibleSection = showClipboardSection || showStartMenuSection || showMappedSection || showHtmlSection || showLinkSection || showManageSection || showOrganizeSection || showDangerSection;
+  const directoryKindLabel = getDirectoryKindLabel(currentDirectory) ?? '普通子目录';
 
   return (
     <div
@@ -431,6 +451,13 @@ export function DirectoryContextMenu({ menu, onClose }: DirectoryContextMenuProp
       onMouseDown={(event) => event.stopPropagation()}
       onContextMenu={(event) => event.preventDefault()}
     >
+      <MenuScroll fitSubmenus={fitSubmenus} dismiss={() => setOpenSubmenu(null)}>
+      <div className="context-menu-object-heading" title={currentDirectory.name}>
+        <span>子目录</span>
+        <strong>{currentDirectory.name}</strong>
+        <small>{directoryKindLabel}</small>
+      </div>
+      {showClipboardSection && <ContextMenuSectionLabel>剪贴板与移动</ContextMenuSectionLabel>}
       {show('copyDirectory') && <div className="menu-item" onMouseEnter={() => setOpenSubmenu(null)} onClick={copyDirectory}><span>复制子目录</span><Copy size={15} /></div>}
       {show('copyDirectory') && <div className="menu-item" title="剪切后切到目标父目录按 Ctrl+V，子目录会直接移过去（不是副本）" onMouseEnter={() => setOpenSubmenu(null)} onClick={cutDirectory}><span>剪切子目录</span><Scissors size={15} /></div>}
       {show('pasteDirectory') && <div className={`menu-item ${canPasteDirectory ? '' : 'disabled'}`} title={copiedDirectory && !canPasteDirectory ? '目标父目录已经存在同类型的“全部/开始菜单”子目录' : undefined} onMouseEnter={() => setOpenSubmenu(null)} onClick={() => canPasteDirectory && pasteDirectory()}><span>粘贴子目录{copiedDirectory ? `「${copiedDirectory.name}」` : ''}</span><ClipboardPaste size={15} /></div>}
@@ -460,6 +487,7 @@ export function DirectoryContextMenu({ menu, onClose }: DirectoryContextMenuProp
       </div>}
       {show('paste') && <div className={`menu-item ${canPaste ? '' : 'disabled'}`} title={isStartMenu || isMapped ? '镜像子目录的内容来自真实文件夹，不能粘贴普通项目' : undefined} onMouseEnter={() => setOpenSubmenu(null)} onClick={() => canPaste && pasteItems()}><span>粘贴项目{itemClipboard.length ? `（${itemClipboard.length} 项）` : ''}</span><ClipboardPaste size={15} /></div>}
       {showClipboardSection && (showStartMenuSection || showMappedSection || showHtmlSection || showManageSection || showDangerSection) && <div className="menu-separator" />}
+      {(showStartMenuSection || showMappedSection || showHtmlSection) && <ContextMenuSectionLabel>当前子目录专用操作</ContextMenuSectionLabel>}
       {show('refreshStartMenu') && isStartMenu && <div className="menu-item" onMouseEnter={() => setOpenSubmenu(null)} onClick={() => void refreshStartMenuItems()}><span>刷新开始菜单</span><RefreshCw size={15} /></div>}
       {show('openStartMenuFolder') && isStartMenu && <div className="menu-item" title={startMenuFolder || undefined} onMouseEnter={() => setOpenSubmenu(null)} onClick={() => void openStartMenuFolder()}><span>打开开始菜单文件夹</span><FolderOpen size={15} /></div>}
       {showStartMenuSection && (showMappedSection || showHtmlSection || showManageSection || showDangerSection) && <div className="menu-separator" />}
@@ -471,15 +499,16 @@ export function DirectoryContextMenu({ menu, onClose }: DirectoryContextMenuProp
       {show('changeHtmlFolder') && isHtml && !isLinked && <div className="menu-item" title={htmlRoot || '还没有选择文件夹'} onMouseEnter={() => setOpenSubmenu(null)} onClick={() => void changeHtmlFolder()}><span>重新选择文件夹</span><FolderSymlink size={15} /></div>}
       {show('toggleHtmlPreview') && isHtml && <div className="menu-item" title="关掉预览可以省下每个卡片一个 WebView 的开销" onMouseEnter={() => setOpenSubmenu(null)} onClick={toggleHtmlPreview}><span>{(currentDirectory.htmlView?.preview ?? true) ? '关闭首页预览' : '打开首页预览'}</span><MonitorOff size={15} /></div>}
       {show('resetHtmlCardSizes') && isHtml && <div className="menu-item" onMouseEnter={() => setOpenSubmenu(null)} onClick={resetHtmlCardSize}><span>卡片恢复默认大小</span><RotateCcw size={15} /></div>}
-      {(showMappedSection || showHtmlSection) && (showManageSection || showDangerSection) && <div className="menu-separator" />}
-      {isLinked && (show('linkRefresh') || show('linkRetarget') || show('linkLocate') || show('linkDetach')) && <div className="menu-separator" />}
+      {(showStartMenuSection || showMappedSection || showHtmlSection) && (showLinkSection || showManageSection || showOrganizeSection || showDangerSection) && <div className="menu-separator" />}
+      {showLinkSection && <ContextMenuSectionLabel>链接状态</ContextMenuSectionLabel>}
       {isLinked && show('linkRefresh') && <div className="menu-item" onMouseEnter={() => setOpenSubmenu(null)} onClick={() => void refreshLink()}><span>立即同步链接</span><RefreshCw size={15} /></div>}
       {isLinked && show('linkRetarget') && <div className="menu-item" title={linkRef ? describeLinkSource(linkRef, { groups, activeProfileId: getActiveConfigProfileId() ?? '' }) : undefined} onMouseEnter={() => setOpenSubmenu(null)} onClick={() => void retargetLink()}><span>更换链接源…</span><Link2 size={15} /></div>}
       {isLinked && show('linkLocate') && <div className="menu-item" onMouseEnter={() => setOpenSubmenu(null)} onClick={() => void locateLink()}><span>定位到源子目录</span><FolderInput size={15} /></div>}
       {isLinked && show('linkDetach') && <div className="menu-item" onMouseEnter={() => setOpenSubmenu(null)} onClick={() => void removeLink()}><span>解除链接</span><Unlink size={15} /></div>}
       {isLinked && linkRef && <div className="menu-empty-hint">链接自：{describeLinkSource(linkRef, { groups, activeProfileId: getActiveConfigProfileId() ?? '' })}（内容自动同步）</div>}
+      {showManageSection && <ContextMenuSectionLabel>名称与外观</ContextMenuSectionLabel>}
       {show('rename') && <div className="menu-item" title={renameTitle} onMouseEnter={() => setOpenSubmenu(null)} onClick={() => void rename()}><span>重命名子目录</span><Pencil size={15} /></div>}
-      {show('rename') && show('linkResetName') && hasLinkNameOverride && <div className="menu-item" title="名字重新跟着源子目录走（源那边一直没被改过）" onMouseEnter={() => setOpenSubmenu(null)} onClick={() => void resetLinkName()}><span>跟随源名称</span><RotateCcw size={15} /></div>}
+      {show('linkResetName') && <div className="menu-item" title="名字重新跟着源子目录走（源那边一直没被改过）" onMouseEnter={() => setOpenSubmenu(null)} onClick={() => void resetLinkName()}><span>跟随源名称</span><RotateCcw size={15} /></div>}
       {show('color') && <div className="menu-item with-submenu" onMouseEnter={() => setOpenSubmenu('color')} onClick={() => setOpenSubmenu((value) => value === 'color' ? null : 'color')}>
         <span>子目录背景色</span><ChevronRight size={14} />
         {openSubmenu === 'color' && (
@@ -516,7 +545,9 @@ export function DirectoryContextMenu({ menu, onClose }: DirectoryContextMenuProp
         )}
       </div>}
       {show('fullNames') && <div className="menu-item" title="开启后左侧子目录名称完整换行显示，不再按行数省略；等同 设置-字体 里的“完整显示子目录名称”" onMouseEnter={() => setOpenSubmenu(null)} onClick={toggleFullNames}><span>显示完整名称</span>{display.sidebarShowFullNames ? <span>✓</span> : <Type size={15} />}</div>}
-      {show('merge') && <div className={`menu-item with-submenu ${mergeTargets.length === 0 ? 'disabled' : ''}`} onMouseEnter={() => setOpenSubmenu('merge')} onClick={() => mergeTargets.length > 0 && setOpenSubmenu((value) => value === 'merge' ? null : 'merge')}>
+      {showOrganizeSection && <ContextMenuSectionLabel>整理</ContextMenuSectionLabel>}
+      {show('merge') && <>
+      <div className={`menu-item with-submenu ${mergeTargets.length === 0 ? 'disabled' : ''}`} onMouseEnter={() => setOpenSubmenu('merge')} onClick={() => mergeTargets.length > 0 && setOpenSubmenu((value) => value === 'merge' ? null : 'merge')}>
         <span>合并到子目录</span><ChevronRight size={14} />
         {openSubmenu === 'merge' && mergeTargets.length > 0 && (
           <div className="menu-surface directory-submenu small-submenu">
@@ -534,13 +565,16 @@ export function DirectoryContextMenu({ menu, onClose }: DirectoryContextMenuProp
             ))}
           </div>
         )}
-      </div>}
+      </div>
+      </>}
       {show('switchToNotes') && !isStartMenu && !isMapped && !isLinked && <div className={`menu-item ${canSwitchToNotes ? '' : 'disabled'}`} onMouseEnter={() => setOpenSubmenu(null)} onClick={() => canSwitchToNotes && switchKind('notes')}><span>空子目录切换为便签</span><StickyNote size={15} /></div>}
       {show('switchToNormal') && !isStartMenu && !isMapped && !isLinked && <div className={`menu-item ${canSwitchToNormal ? '' : 'disabled'}`} onMouseEnter={() => setOpenSubmenu(null)} onClick={() => canSwitchToNormal && switchKind('normal')}><span>便签切换为普通子目录</span><Repeat2 size={15} /></div>}
-      {showManageSection && showDangerSection && <div className="menu-separator" />}
-      {show('clear') && <div className={`menu-item ${currentDirectory.kind === 'all' || currentDirectory.kind === 'notes' || isStartMenu || isMapped || isLinked ? 'disabled' : ''}`} title={isStartMenu || isMapped || isHtml ? '镜像子目录不能清空，请删除其中的真实项目' : (isLinked ? '链接子目录的内容来自源目录，清空了也会同步回来' : undefined)} onMouseEnter={() => setOpenSubmenu(null)} onClick={() => void clear()}><span>清空子目录项目</span><Eraser size={15} /></div>}
+      {(showManageSection || showOrganizeSection) && showDangerSection && <div className="menu-separator" />}
+      {showDangerSection && <ContextMenuSectionLabel>危险操作</ContextMenuSectionLabel>}
+      {show('clear') && <div className="menu-item danger" onMouseEnter={() => setOpenSubmenu(null)} onClick={() => void clear()}><span>清空子目录项目</span><Eraser size={15} /></div>}
       {show('delete') && <div className={`menu-item danger ${currentGroup.directories.length <= 1 ? 'disabled' : ''}`} onMouseEnter={() => setOpenSubmenu(null)} onClick={() => void remove()}><span>删除子目录</span><Trash2 size={15} /></div>}
       {!hasVisibleSection && <div className="menu-empty-hint">此菜单项目已全部隐藏，可在设置中恢复</div>}
+      </MenuScroll>
     </div>
   );
 }

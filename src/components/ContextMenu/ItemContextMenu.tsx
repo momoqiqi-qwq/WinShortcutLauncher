@@ -1,14 +1,18 @@
 import { COLOR_PRESETS } from '../../lib/colorPresets';
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
-import { ChevronRight, ClipboardCopy, ClipboardPaste, Copy, CopyPlus, FolderOpen, Image as ImageIcon, ImagePlus, ImageOff, Maximize, Palette, Pencil, Pin, PinOff, RefreshCw, RotateCcw, Scissors, Shield, Sparkles, Trash2, CheckSquare, Type } from 'lucide-react';
+import { ChevronRight, ClipboardCopy, ClipboardPaste, Copy, CopyPlus, FolderOpen, FolderSearch, Image as ImageIcon, ImagePlus, ImageOff, Maximize, Palette, Pencil, Pin, PinOff, RefreshCw, RotateCcw, Save, Scissors, Shield, Sparkles, Trash2, CheckSquare, Type } from 'lucide-react';
 import { useMemo, useState, useEffect, useRef, type FormEvent } from 'react';
 import type { BrowserRouteOverride, ContextMenuState, FolderFrameMode, ItemClickAction, ShortcutItem, ShortcutType } from '../../types';
 import { useAppStore } from '../../stores/appStore';
 import { byOrder } from '../../lib/sort';
 import { launchShortcutItem } from '../../lib/launchShortcut';
+import { canRelocate, convertToImageCard, ensureShortcutTarget, relocateShortcut, saveImageCardCopy } from '../../lib/shortcutRecovery';
+import { isMirroredItemId, localPasteTarget } from '../../lib/directoryLinks';
 import { TextDisplaySubmenu } from './TextDisplaySubmenu';
+import { MenuScroll } from './MenuScroll';
 import { useSmartMenuPosition } from './useSmartMenuPosition';
+import { ContextMenuSectionLabel } from './ContextMenuSectionLabel';
 import { uiAlert, uiConfirm, uiPrompt } from '../../lib/uiDialog';
 import { refreshShortcutIcon } from '../../lib/refreshShortcutIcon';
 import { showLauncherNotice } from '../../lib/notify';
@@ -19,10 +23,9 @@ import { writeTextToClipboard } from '../../lib/clipboardText';
 import { isStartMenuItemId } from '../../lib/startMenu';
 import { isMappedItemId } from '../../lib/mappedFolder';
 import { clampTextBoxFontSize, defaultTextBoxCard, textBoxDisplayName, type TextBoxAlign } from '../../lib/textBox';
-import { IMAGE_CARD_EXTENSIONS, allowImagePreview, canBecomeImageCard, iconCardPatch, imageCardPatch, resolveImageCardZoom, resolveImageCrop } from '../../lib/imageCard';
+import { canBecomeImageCard, iconCardPatch, resolveImageCardZoom } from '../../lib/imageCard';
 import { canBecomeFolderFrame, folderFrameModeLabel, folderFrameModePatch, folderFrameOffPatch, folderFramePatch, resolveFolderFrame } from '../../lib/folderFrame';
-import { collectDirectoryPreviews, previewableItemsOfDirectory, toPreviewSrc } from '../../lib/imagePreview';
-import { openImagePreview, updateImagePreviewEntries } from '../../stores/imageViewerStore';
+import { openCardPreview } from '../../lib/imagePreview';
 import { listen } from '@tauri-apps/api/event';
 import { chooseIconResolveCommand, isDirectImageSource, resolveIconDataUrl } from '../../lib/iconCache';
 import {
@@ -331,61 +334,45 @@ export function ItemContextMenu({ menu, onClose }: ItemContextMenuProps) {
   const item = storedItem ?? startMenuItem ?? mappedItem;
   const groups = useAppStore((state) => state.groups);
   const selectedItemIds = useAppStore((state) => state.selectedItemIds);
-  const activeGroup = useAppStore((state) => state.getActiveGroup());
+  const visibleItemIds = useAppStore((state) => state.itemViewOrder);
   const activeDirectory = useAppStore((state) => state.getActiveDirectory());
   const globalDisplay = useAppStore((state) => state.display);
   const experience = useAppStore((state) => state.experience);
   // v153: 项目右键也能直接切换“显示完整名称”，与 设置-字体 / 空白处菜单共用同一份 display 开关。
   const updateDisplay = useAppStore((state) => state.updateDisplay);
-  const selectItem = useAppStore((state) => state.selectItem);
   const selectItems = useAppStore((state) => state.selectItems);
   const setItemColors = useAppStore((state) => state.setItemColors);
   const beginMultiSelect = useAppStore((state) => state.beginMultiSelect);
-  const deleteSelectedItems = useAppStore((state) => state.deleteSelectedItems);
   const updateItem = useAppStore((state) => state.updateItem);
   const copyItemsToDirectory = useAppStore((state) => state.copyItemsToDirectory);
-  const moveItemToDirectory = useAppStore((state) => state.moveItemToDirectory);
+  const moveItemsToDirectory = useAppStore((state) => state.moveItemsToDirectory);
   const duplicateItem = useAppStore((state) => state.duplicateItem);
   const copyItemsToClipboard = useAppStore((state) => state.copyItemsToClipboard);
   const cutItemsToClipboard = useAppStore((state) => state.cutItemsToClipboard);
   const itemClipboardMode = useAppStore((state) => state.itemClipboardMode);
   const itemClipboard = useAppStore((state) => state.itemClipboard);
   const pasteItemsToDirectory = useAppStore((state) => state.pasteItemsToDirectory);
-  const startMenuItems = useAppStore((state) => state.startMenuItems);
   const removeFromStartMenu = useAppStore((state) => state.removeFromStartMenu);
   const renameStartMenuItem = useAppStore((state) => state.renameStartMenuItem);
-  const activeMappedItems = useAppStore((state) => state.getMappedItems(state.activeDirectoryId));
   const mappedDirectoryId = useAppStore((state) => state.findMappedDirectoryIdByItemId(menu.itemId));
   const removeFromMappedFolder = useAppStore((state) => state.removeFromMappedFolder);
   const renameMappedItem = useAppStore((state) => state.renameMappedItem);
   const [openSubmenu, setOpenSubmenu] = useState<ItemSubmenu>(null);
   const [editOpen, setEditOpen] = useState(false);
-  const { ref, style, submenuClassName } = useSmartMenuPosition(menu.x, menu.y, 8, 320);
+  const { ref, style, submenuClassName, fitSubmenus } = useSmartMenuPosition(menu.x, menu.y, 8, 320);
 
   const directories = useMemo(() => groups
     .slice()
     .sort(byOrder)
-    .flatMap((group) => group.directories.slice().sort(byOrder).filter((dir) => (dir.kind ?? 'normal') === 'normal').map((dir) => ({ ...dir, groupName: group.name }))), [groups]);
-
-  const visibleItemIds = useMemo(() => {
-    if (!activeDirectory) return [];
-    if ((activeDirectory.kind ?? 'normal') === 'startMenu') {
-      return startMenuItems.map((entry) => entry.id);
-    }
-    if ((activeDirectory.kind ?? 'normal') === 'mapped') {
-      return activeMappedItems.map((entry) => entry.id);
-    }
-    if ((activeDirectory.kind ?? 'normal') === 'all') {
-      return (activeGroup?.directories ?? [])
-        .filter((dir) => (dir.kind ?? 'normal') === 'normal')
-        .flatMap((dir) => dir.items.map((entry) => entry.id));
-    }
-    if ((activeDirectory.kind ?? 'normal') !== 'normal') return [];
-    return activeDirectory.items.map((entry) => entry.id);
-  }, [activeDirectory, activeGroup, startMenuItems, activeMappedItems]);
+    .flatMap((group) => group.directories.slice().sort(byOrder).filter(dir => localPasteTarget(dir)).map((dir) => ({ ...dir, groupName: group.name }))), [groups]);
 
   if (!item) return null;
   const currentItem = item;
+  const pasteTarget = localPasteTarget(activeDirectory?.kind === 'all'
+    ? directories.find(dir => dir.items.some(entry => entry.id === currentItem.id))
+    : activeDirectory);
+  const hasFileLocation = currentItem.type === 'file' || currentItem.type === 'folder';
+  const canRunAsAdmin = currentItem.type === 'command' || (currentItem.type === 'file' && !currentItem.imageSize && /\.(?:exe|com|cmd|bat|lnk|msi|ps1)$/i.test(currentItem.path));
   const isTextItem = currentItem.type === 'text';
   // v198: 图片卡片 —— 缩放只作用在框里的图片，还原也只需要清掉 imageZoom 一个字段。
   const isImageCard = Boolean(currentItem.imageSize);
@@ -393,16 +380,26 @@ export function ItemContextMenu({ menu, onClose }: ItemContextMenuProps) {
   const currentIsSelected = selectedItemIds.includes(currentItem.id);
   const actionItemIds = currentIsSelected ? selectedItemIds : [currentItem.id];
   const actionCount = actionItemIds.length;
+  const includesLinked = actionItemIds.some(isMirroredItemId);
+  const linked = isMirroredItemId(currentItem.id);
   // 镜像子目录里的条目是真实文件，操作要落到文件上（开始菜单 / 映射文件夹同理）。
   const isStartMenuItem = isStartMenuItemId(currentItem.id);
   const isMappedItem = isMappedItemId(currentItem.id);
   // v270: 图片文件 → 图片卡片。开始菜单 / 映射文件夹里的条目配置里没地方存 imageSize，
   // 加了也是白加，所以这两类不出现这个按钮。
-  const canConvertToImageCard = !isStartMenuItem && !isMappedItem && canBecomeImageCard(currentItem);
+  const canConvertToImageCard = !linked && !isStartMenuItem && !isMappedItem && canBecomeImageCard(currentItem);
   // v272: 文件夹框 —— 有 folderFrame 字段的文件夹项目，卡片里直接列出这个文件夹的内容。
   const folderFrame = resolveFolderFrame(currentItem);
   const isFolderFrame = folderFrame !== null;
-  const canConvertToFolderFrame = !isStartMenuItem && !isMappedItem && canBecomeFolderFrame(currentItem);
+  const canConvertToFolderFrame = !linked && !isStartMenuItem && !isMappedItem && canBecomeFolderFrame(currentItem);
+  const itemTypeLabel = isTextItem
+    ? '文本项目'
+    : isImageCard
+      ? '图片卡片'
+      : isFolderFrame
+        ? '文件夹框'
+        : ({ file: '文件项目', folder: '文件夹项目', url: '网址项目', command: '系统命令' } as Record<string, string>)[currentItem.type] ?? '项目';
+  const itemScopeLabel = isStartMenuItem ? '开始菜单项目' : isMappedItem ? '映射文件项目' : linked ? `链接 · ${itemTypeLabel}` : itemTypeLabel;
 
   function copyActionItemsToDirectory(directoryId: string) {
     const count = copyItemsToDirectory(actionItemIds, directoryId);
@@ -411,20 +408,19 @@ export function ItemContextMenu({ menu, onClose }: ItemContextMenuProps) {
   }
 
   function moveActionItemsToDirectory(directoryId: string) {
-    actionItemIds.forEach((id) => moveItemToDirectory(id, directoryId));
+    moveItemsToDirectory(actionItemIds, directoryId);
     onClose();
   }
 
   /** v199: 「放大预览」—— 和双击走同一套流程：先授权协议作用域，再换成 asset 地址。 */
   async function openImagePreviewAction() {
-    const path = currentItem.path;
+    onClose();
     try {
-      openImagePreview({ src: await toPreviewSrc(path), path, name: currentItem.name || '图片', itemId: currentItem.id, crop: resolveImageCrop(currentItem) ?? undefined });
-      void collectDirectoryPreviews(previewableItemsOfDirectory(activeDirectory)).then(updateImagePreviewEntries).catch(() => undefined);
+      if (!await ensureShortcutTarget(currentItem)) return;
+      await openCardPreview(currentItem, activeDirectory);
     } catch (error) {
       showLauncherNotice(`打不开预览：${String(error)}`);
     }
-    onClose();
   }
 
   function saveEditedItem(patch: Partial<ShortcutItem>) {
@@ -511,16 +507,6 @@ export function ItemContextMenu({ menu, onClose }: ItemContextMenuProps) {
     onClose();
   }
 
-  /**
-   * v270: 把图片文件直接变成图片卡片 —— 卡片不再画「图标 + 名字」，改成把这张图本身铺满卡片，
-   * 之后拖边框改大小、Ctrl + 滚轮缩放图片，和空白处「添加图片」做出来的卡片一模一样。
-   */
-  function convertToImageCard() {
-    updateItem(currentItem.id, imageCardPatch());
-    showLauncherNotice(`已把「${currentItem.name}」变成图片卡片：拖边框或四角改大小，悬停按 Ctrl + 滚轮缩放图片`);
-    onClose();
-  }
-
   /** v270: 图片卡片还原成普通的「图标 + 名字」卡片（缩放 / 框选一起清掉，不留脏数据）。 */
   function revertToIconCard() {
     updateItem(currentItem.id, iconCardPatch());
@@ -556,30 +542,6 @@ export function ItemContextMenu({ menu, onClose }: ItemContextMenuProps) {
   function resetImageCrop() {
     updateItem(currentItem.id, { imageCrop: undefined });
     showLauncherNotice(`「${currentItem.name}」的缩略图已还原为整张图`);
-    onClose();
-  }
-
-  /** v285: 换一张图片 —— 只改卡片指向的图片路径，尺寸、名称、位置都不动。 */
-  async function changeImagePath() {
-    const currentPath = currentItem.path;
-    const slash = Math.max(currentPath.lastIndexOf('\\'), currentPath.lastIndexOf('/'));
-    const picked = await open({
-      multiple: false,
-      directory: false,
-      title: '更换图片',
-      defaultPath: slash > 0 ? currentPath.slice(0, slash) : undefined,
-      filters: [{ name: '图片', extensions: IMAGE_CARD_EXTENSIONS }]
-    });
-    if (!picked || Array.isArray(picked)) return;
-    const nextPath = picked.trim();
-    if (!nextPath || nextPath === currentPath) {
-      onClose();
-      return;
-    }
-    // 新路径要重新放行 asset 协议，否则卡片上的照片会显示不出来。
-    await allowImagePreview(nextPath).catch(() => undefined);
-    updateItem(currentItem.id, { path: nextPath, imageCrop: undefined, imageZoom: undefined });
-    showLauncherNotice(`「${currentItem.name}」的图片已更换`);
     onClose();
   }
 
@@ -649,9 +611,8 @@ export function ItemContextMenu({ menu, onClose }: ItemContextMenuProps) {
   }
 
   function pasteActionItems() {
-    const sourceDirectory = groups.flatMap((group) => group.directories).find((directory) => directory.items.some((entry) => entry.id === currentItem.id));
-    const targetDirectory = (activeDirectory?.kind ?? 'normal') === 'normal' ? activeDirectory : sourceDirectory;
-    if (!targetDirectory || (targetDirectory.kind ?? 'normal') !== 'normal') return;
+    const targetDirectory = pasteTarget;
+    if (!targetDirectory) return;
     const count = pasteItemsToDirectory(targetDirectory.id);
     if (count > 0) {
       showLauncherNotice(itemClipboardMode === 'cut'
@@ -751,8 +712,7 @@ export function ItemContextMenu({ menu, onClose }: ItemContextMenuProps) {
       const ok = await uiConfirm(`确定删除${actionCount > 1 ? `选中的 ${actionCount} 个项目` : `「${currentItem.name}」`}吗？`);
       if (!ok) return;
     }
-    if (!currentIsSelected) selectItem(currentItem.id, false);
-    window.setTimeout(() => useAppStore.getState().deleteSelectedItems(), 0);
+    useAppStore.getState().deleteItemsByIds(actionItemIds);
     onClose();
   }
 
@@ -765,7 +725,18 @@ export function ItemContextMenu({ menu, onClose }: ItemContextMenuProps) {
         onMouseDown={(event) => event.stopPropagation()}
         onContextMenu={(event) => event.preventDefault()}
       >
-        {isTextItem ? (
+        <MenuScroll fitSubmenus={fitSubmenus} dismiss={() => setOpenSubmenu(null)}>
+        <div className="context-menu-object-heading" title={currentItem.name}>
+          <span>{actionCount > 1 ? `项目（已选 ${actionCount} 项）` : '项目'}</span>
+          <strong>{currentItem.name}</strong>
+          <small>{itemScopeLabel}</small>
+        </div>
+        <ContextMenuSectionLabel>快速操作</ContextMenuSectionLabel>
+        {isTextItem && linked ? (
+          <div className="menu-item" onMouseEnter={() => setOpenSubmenu(null)} onClick={() => void copyText(currentItem.textBox?.text ?? '', '文本内容')}>
+            <span>复制文本内容</span><ClipboardCopy size={14} />
+          </div>
+        ) : isTextItem ? (
           <div className="menu-item" onMouseEnter={() => setOpenSubmenu(null)} onClick={() => setEditOpen(true)}>
             <span>编辑文本</span><Type size={14} />
           </div>
@@ -776,13 +747,23 @@ export function ItemContextMenu({ menu, onClose }: ItemContextMenuProps) {
                 <span>放大预览 / 提取文字</span><Maximize size={14} />
               </div>
             )}
-            {isImageCard && (
+            {canRelocate(currentItem) && (
+              <div className="menu-item" title="选择原文件或文件夹的新位置，保留卡片设置" onMouseEnter={() => setOpenSubmenu(null)} onClick={() => { onClose(); void relocateShortcut(currentItem); }}>
+                <span>重新定位…</span><FolderSearch size={14} />
+              </div>
+            )}
+            {isImageCard && canRelocate(currentItem) && (
+              <div className="menu-item" title="将原图复制到 Yue 的数据目录，并让卡片使用副本" onMouseEnter={() => setOpenSubmenu(null)} onClick={() => { onClose(); void saveImageCardCopy(currentItem); }}>
+                <span>保存独立副本…</span><Save size={14} />
+              </div>
+            )}
+            {isImageCard && !linked && (
               <>
                 <div
                   className="menu-item"
                   title="换一张图片填进这张卡片：卡片大小、名称、位置都不变；框选和缩放会跟着清掉"
                   onMouseEnter={() => setOpenSubmenu(null)}
-                  onClick={() => void changeImagePath()}
+                  onClick={() => { onClose(); void relocateShortcut(currentItem, true); }}
                 >
                   <span>更换图片…</span><ImagePlus size={14} />
                 </div>
@@ -797,18 +778,18 @@ export function ItemContextMenu({ menu, onClose }: ItemContextMenuProps) {
               </>
             )}
             <div className="menu-item" onClick={() => { launchShortcutItem(currentItem, false).catch((error) => uiAlert(`启动失败：${String(error)}`)); onClose(); }}>打开</div>
-            <div className="menu-item" onClick={() => { launchShortcutItem(currentItem, true).catch((error) => uiAlert(`启动失败：${String(error)}`)); onClose(); }}>
+            {canRunAsAdmin && <div className="menu-item" onClick={() => { launchShortcutItem(currentItem, true).catch((error) => uiAlert(`启动失败：${String(error)}`)); onClose(); }}>
               <span>以管理员身份运行</span><Shield size={14} />
-            </div>
-            <div className="menu-item" onClick={() => { invoke('open_file_location', { path: currentItem.path }).catch((error) => uiAlert(`打开所在文件夹失败：${String(error)}`)); onClose(); }}>
+            </div>}
+            {hasFileLocation && <div className="menu-item" onClick={() => { invoke('open_file_location', { path: currentItem.path }).catch((error) => uiAlert(`打开所在文件夹失败：${String(error)}`)); onClose(); }}>
               <span>打开所在文件夹</span><FolderOpen size={14} />
-            </div>
+            </div>}
             {canConvertToImageCard && (
               <div
                 className="menu-item"
                 title="把这张图本身铺满卡片，不再画「图标 + 名字」；之后拖边框或四角改大小，悬停按 Ctrl + 滚轮缩放图片。只对图片格式的文件项目出现"
                 onMouseEnter={() => setOpenSubmenu(null)}
-                onClick={convertToImageCard}
+                onClick={() => { onClose(); void convertToImageCard(currentItem); }}
               >
                 <span>变成图片卡片</span><ImageIcon size={14} />
               </div>
@@ -858,6 +839,7 @@ export function ItemContextMenu({ menu, onClose }: ItemContextMenuProps) {
           </>
         )}
         <div className="menu-separator" />
+        <ContextMenuSectionLabel>选择</ContextMenuSectionLabel>
         <div
           className="menu-item"
           onMouseEnter={() => setOpenSubmenu(null)}
@@ -875,6 +857,7 @@ export function ItemContextMenu({ menu, onClose }: ItemContextMenuProps) {
           </div>
         )}
         <div className="menu-separator" />
+        <ContextMenuSectionLabel>{isStartMenuItem || isMappedItem ? '真实文件操作' : linked ? '链接项目' : '项目编辑与内容'}</ContextMenuSectionLabel>
         {isStartMenuItem || isMappedItem ? (
           <>
             <div className="menu-item" onMouseEnter={() => setOpenSubmenu(null)} onClick={() => void (isStartMenuItem ? renameStartMenuEntry() : renameMappedEntry())}><span>{isStartMenuItem ? '重命名快捷方式' : '重命名（改真实文件名）'}</span><Pencil size={14} /></div>
@@ -885,16 +868,26 @@ export function ItemContextMenu({ menu, onClose }: ItemContextMenuProps) {
               <span>删除{actionCount > 1 ? ` ${actionCount} 项` : ''}（送回收站）</span><Trash2 size={14} />
             </div>
           </>
+        ) : linked ? (
+          <>
+            <div className="menu-empty-hint">内容跟随源目录，可复制到普通子目录后编辑</div>
+            <div className="menu-item" onClick={copyActionItems}><span>复制项目{actionCount > 1 ? `（${actionCount} 项）` : ''}</span><Copy size={14} /></div>
+            {!isTextItem && <div className="menu-item" onClick={() => void copyText(currentItem.path, currentItem.type === 'url' ? '网址' : '路径')}>
+              <span>复制{currentItem.type === 'url' ? '网址' : '路径'}</span><ClipboardCopy size={14} />
+            </div>}
+          </>
         ) : (
         <>
-        <div className="menu-item" onMouseEnter={() => setOpenSubmenu(null)} onClick={() => setEditOpen(true)}><span>{isTextItem ? '编辑文本' : '编辑'}</span><Pencil size={14} /></div>
+        {!isTextItem && <div className="menu-item" onMouseEnter={() => setOpenSubmenu(null)} onClick={() => setEditOpen(true)}><span>编辑</span><Pencil size={14} /></div>}
         <div className="menu-item" onMouseEnter={() => setOpenSubmenu(null)} onClick={togglePinned}>
           <span>{currentItem.pinned ? '取消固定项目' : '固定项目到前面'}</span>{currentItem.pinned ? <PinOff size={14} /> : <Pin size={14} />}
         </div>
+        <ContextMenuSectionLabel>剪贴板与副本</ContextMenuSectionLabel>
         <div className="menu-item" onMouseEnter={() => setOpenSubmenu(null)} onClick={copyActionItems}><span>复制项目{actionCount > 1 ? `（${actionCount} 项）` : ''}</span><Copy size={14} /></div>
-        <div className="menu-item" title="剪切后到目标子目录按 Ctrl+V，项目会直接移动过去（不会产生副本）" onMouseEnter={() => setOpenSubmenu(null)} onClick={cutActionItems}><span>剪切项目{actionCount > 1 ? `（${actionCount} 项）` : ''}</span><Scissors size={14} /></div>
-        <div className={`menu-item ${itemClipboard.length ? '' : 'disabled'}`} onMouseEnter={() => setOpenSubmenu(null)} onClick={() => itemClipboard.length && pasteActionItems()}><span>粘贴项目{itemClipboard.length ? `（${itemClipboard.length} 项）` : ''}</span><ClipboardPaste size={14} /></div>
+        {!includesLinked && <div className="menu-item" title="剪切后到目标子目录按 Ctrl+V，项目会直接移动过去（不会产生副本）" onMouseEnter={() => setOpenSubmenu(null)} onClick={cutActionItems}><span>剪切项目{actionCount > 1 ? `（${actionCount} 项）` : ''}</span><Scissors size={14} /></div>}
+        {pasteTarget && <div className={`menu-item ${itemClipboard.length ? '' : 'disabled'}`} onMouseEnter={() => setOpenSubmenu(null)} onClick={() => itemClipboard.length && pasteActionItems()}><span>粘贴项目{itemClipboard.length ? `（${itemClipboard.length} 项）` : ''}</span><ClipboardPaste size={14} /></div>}
         <div className="menu-item" onMouseEnter={() => setOpenSubmenu(null)} onClick={duplicateCurrentItem}><span>创建当前项目副本</span><CopyPlus size={14} /></div>
+        <ContextMenuSectionLabel>{isTextItem ? '文本内容' : '图标与文字'}</ContextMenuSectionLabel>
         <div className="menu-item" onMouseEnter={() => setOpenSubmenu(null)} onClick={() => void copyText(isTextItem ? (currentItem.textBox?.text ?? '') : currentItem.path, isTextItem ? '文本内容' : currentItem.type === 'url' ? '网址' : '路径')}><span>复制{isTextItem ? '文本内容' : currentItem.type === 'url' ? '网址' : '路径'}</span><ClipboardCopy size={14} /></div>
         {!isTextItem && <div className="menu-item" onMouseEnter={() => setOpenSubmenu(null)} onClick={refreshCurrentItemIcon}><span>刷新当前项目图标</span><RefreshCw size={14} /></div>}
         {!isTextItem && <div className="menu-item" onMouseEnter={() => setOpenSubmenu(null)} onClick={editIconByText}><span>编辑图标</span><ImagePlus size={14} /></div>}
@@ -927,6 +920,7 @@ export function ItemContextMenu({ menu, onClose }: ItemContextMenuProps) {
             <span>缩略图还原为整张图{currentItem.imageCrop ? '（当前是框选那块）' : '（未框选）'}</span><Maximize size={14} />
           </div>
         )}
+        <ContextMenuSectionLabel>外观</ContextMenuSectionLabel>
         <div className="menu-item with-submenu" onMouseEnter={() => setOpenSubmenu('color')} onClick={() => setOpenSubmenu((value) => value === 'color' ? null : 'color')}>
           <span>项目背景色{actionCount > 1 ? `（${actionCount} 项）` : ''}</span><ChevronRight size={14} />
           {openSubmenu === 'color' && (
@@ -962,7 +956,9 @@ export function ItemContextMenu({ menu, onClose }: ItemContextMenuProps) {
             </div>
           )}
         </div>
+        {directories.length > 0 && <>
         <div className="menu-separator" />
+        <ContextMenuSectionLabel>位置</ContextMenuSectionLabel>
         <div className="menu-item with-submenu" onMouseEnter={() => setOpenSubmenu('copy')} onClick={() => setOpenSubmenu((value) => value === 'copy' ? null : 'copy')}>
           <span>复制{actionCount > 1 ? ` ${actionCount} 项` : ''}到目录</span><ChevronRight size={14} />
           {openSubmenu === 'copy' && (
@@ -975,7 +971,7 @@ export function ItemContextMenu({ menu, onClose }: ItemContextMenuProps) {
             </div>
           )}
         </div>
-        <div className="menu-item with-submenu" onMouseEnter={() => setOpenSubmenu('move')} onClick={() => setOpenSubmenu((value) => value === 'move' ? null : 'move')}>
+        {!includesLinked && <div className="menu-item with-submenu" onMouseEnter={() => setOpenSubmenu('move')} onClick={() => setOpenSubmenu((value) => value === 'move' ? null : 'move')}>
           <span>移动{actionCount > 1 ? ` ${actionCount} 项` : ''}到目录</span><ChevronRight size={14} />
           {openSubmenu === 'move' && (
             <div className="menu-surface directory-submenu">
@@ -986,13 +982,18 @@ export function ItemContextMenu({ menu, onClose }: ItemContextMenuProps) {
               ))}
             </div>
           )}
-        </div>
+        </div>}
+        </>}
+        {!includesLinked && <>
         <div className="menu-separator" />
+        <ContextMenuSectionLabel>危险操作</ContextMenuSectionLabel>
         <div className="menu-item danger" onMouseEnter={() => setOpenSubmenu(null)} onClick={() => void deleteActionItems()}>
           <span>删除{actionCount > 1 ? ` ${actionCount} 项` : ''}</span><Trash2 size={14} />
         </div>
+        </>}
         </>
         )}
+        </MenuScroll>
       </div>
       {editOpen && (
         <ItemEditDialog

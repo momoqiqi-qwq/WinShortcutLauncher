@@ -1,11 +1,9 @@
 import type { DirectoryLinkRef, Group } from '../types';
 import { useAppStore } from '../stores/appStore';
-import { flushAppStorePersistence } from '../stores/appStore/persistence';
+import { switchWorkspace } from './profileSession';
 import {
   getActiveConfigProfileId,
   getConfigProfileConfig,
-  saveConfigProfileConfig,
-  setActiveConfigProfileId,
 } from './configProfiles';
 import { isSameProfileLink, resolveLinkTarget } from './directoryLinks';
 
@@ -54,13 +52,7 @@ export async function locateLinkSource(ref: DirectoryLinkRef): Promise<LocateLin
   if (!resolveLinkTarget(targetConfig.groups, ref)) return { ok: false, reason: 'source-missing' };
 
   try {
-    // 当前配置里还没保存的改动先落盘，否则切过去就丢了。
-    if (activeId) {
-      await saveConfigProfileConfig(activeId, useAppStore.getState().exportConfig());
-    }
-    useAppStore.getState().importConfig(targetConfig);
-    flushAppStorePersistence();
-    setActiveConfigProfileId(targetProfileId);
+    await switchWorkspace({ id: targetProfileId });
   } catch (error) {
     return {
       ok: false,

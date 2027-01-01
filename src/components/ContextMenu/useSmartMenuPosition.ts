@@ -54,18 +54,31 @@ function fitVisibleSubmenus(menuElement: HTMLDivElement, margin: number) {
   const maxSubmenuHeight = Math.max(80, (viewport.height - marginPx * 2) / scale);
 
   submenus.forEach((submenu) => {
+    const row = submenu.parentElement;
+    if (row?.parentElement?.classList.contains('item-menu-scroll')) {
+      const menu = menuElement.getBoundingClientRect();
+      const anchor = (row.getBoundingClientRect().top - menu.top) / scale - menuElement.clientTop;
+      submenu.style.setProperty('--submenu-anchor', `${anchor - 6}px`);
+      const left = menu.left - marginPx;
+      const right = viewport.width - menu.right - marginPx;
+      const useLeft = menuElement.classList.contains('submenu-open-left');
+      // 窗口过窄时让子菜单覆盖一部分主菜单，避免文字被挤成几像素宽。
+      const available = Math.max(0, (useLeft ? left : right) / scale);
+      const minimum = submenu.classList.contains('color-preset-submenu') ? 248 : 190;
+      const room = Math.min(Math.max(available, minimum), (viewport.width - 2 * marginPx) / scale);
+      const edge = `calc(100% - ${Math.max(0, room - available)}px)`;
+      submenu.style.left = useLeft ? 'auto' : edge;
+      submenu.style.right = useLeft ? edge : 'auto';
+      submenu.style.maxWidth = `${room}px`;
+      submenu.style.setProperty('--submenu-room', `${room}px`);
+    }
     submenu.style.maxHeight = `${maxSubmenuHeight}px`;
     submenu.style.overflowY = 'auto';
     submenu.style.setProperty('--submenu-shift-y', '0px');
     const rect = submenu.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
 
-    const overflowBottom = rect.bottom - (viewport.height - marginPx);
-    if (overflowBottom <= 0) return;
-
-    const desiredShift = -overflowBottom / scale;
-    const highestAllowedShift = (marginPx - rect.top) / scale;
-    const shift = Math.max(desiredShift, highestAllowedShift);
+    const shift = clamp(0, (marginPx - rect.top) / scale, (viewport.height - marginPx - rect.bottom) / scale);
     submenu.style.setProperty('--submenu-shift-y', `${shift}px`);
   });
 }
@@ -82,6 +95,7 @@ export function useSmartMenuPosition(x: number, y: number, margin = 8, estimated
     function updatePosition() {
       const scale = getUiScale();
       const viewport = getViewportSize(scale);
+      menuElement.style.setProperty('--menu-available-width', `${Math.max(1, viewport.width - margin * 2)}px`);
       const rect = menuElement.getBoundingClientRect();
       const measuredWidth = rect.width > 0 ? rect.width : menuElement.offsetWidth;
       const measuredHeight = rect.height > 0 ? rect.height : menuElement.offsetHeight;
@@ -104,7 +118,18 @@ export function useSmartMenuPosition(x: number, y: number, margin = 8, estimated
 
       const hasSpaceRight = left + menuWidth + estimatedSubmenuWidth + margin <= viewport.width;
       const hasSpaceLeft = left - estimatedSubmenuWidth - margin >= margin;
-      const submenuSide = !hasSpaceRight && hasSpaceLeft ? 'left' : 'right';
+      let submenuSide: Position['submenuSide'] = !hasSpaceRight && hasSpaceLeft ? 'left' : 'right';
+      if (!hasSpaceRight && !hasSpaceLeft && menuElement.querySelector('.item-menu-scroll')) {
+        // 主菜单如果停在窗口中间，左右可能都装不下二级菜单。打开时一次让出空间，
+        // 不等悬停后再移动主菜单，否则鼠标会从操作行滑出。
+        const freeWidth = Math.max(0, viewport.width - menuWidth - 2 * margin);
+        const reserve = Math.min(freeWidth, Math.max(248, menuWidth));
+        const moreOnLeft = left - margin > freeWidth / 2;
+        submenuSide = moreOnLeft ? 'left' : 'right';
+        left = moreOnLeft ? Math.max(left, margin + reserve)
+          : Math.min(left, viewport.width - margin - menuWidth - reserve);
+        left = Math.max(margin, left);
+      }
 
       setPosition({ left, top, ready: true, submenuSide });
       window.requestAnimationFrame(() => fitVisibleSubmenus(menuElement, margin));
@@ -123,9 +148,10 @@ export function useSmartMenuPosition(x: number, y: number, margin = 8, estimated
   }, [x, y, margin, estimatedSubmenuWidth]);
 
   // Runs after React inserts/removes a conditional submenu, before paint.
-  useLayoutEffect(() => {
+  function fitSubmenus() {
     if (ref.current) fitVisibleSubmenus(ref.current, margin);
-  });
+  }
+  useLayoutEffect(fitSubmenus);
 
   const style: CSSProperties = {
     left: position.left,
@@ -135,5 +161,5 @@ export function useSmartMenuPosition(x: number, y: number, margin = 8, estimated
 
   const submenuClassName = position.submenuSide === 'left' ? 'submenu-open-left' : 'submenu-open-right';
 
-  return { ref, style, submenuClassName, submenuSide: position.submenuSide };
+  return { ref, style, submenuClassName, submenuSide: position.submenuSide, fitSubmenus };
 }

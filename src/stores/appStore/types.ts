@@ -157,6 +157,7 @@ export interface ItemSlice {
   copyItemToDirectory: (itemId: string, directoryId: string) => void;
   copyItemsToDirectory: (itemIds: string[], directoryId: string) => number;
   moveItemToDirectory: (itemId: string, directoryId: string) => void;
+  moveItemsToDirectory: (itemIds: string[], directoryId: string) => number;
   duplicateItem: (itemId: string) => void;
   copyItemsToClipboard: (itemIds: string[]) => number;
   /** v167: Ctrl+X 项目 —— 粘贴时移动而不是复制。 */

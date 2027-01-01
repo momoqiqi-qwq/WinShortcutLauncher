@@ -13,8 +13,17 @@ export interface RichTextValue {
 export const MAX_RICH_TEXT_LENGTH = 20000;
 const MAX_HTML_LENGTH = 400000;
 const allowedTags = new Set('p div span br strong b em i u s strike del sub sup h1 h2 h3 h4 h5 h6 ul ol li a blockquote pre code hr table thead tbody tfoot tr th td caption colgroup col font'.split(' '));
-const droppedTags = new Set('script style iframe object embed svg math img video audio source link meta base input button textarea select template noscript'.split(' '));
+const droppedTags = new Set('script style iframe object embed svg math video audio source link meta base input button textarea select template noscript'.split(' '));
 const sanitizedCache = new Map<string, string>();
+const flagPair = /^[\u{1f1e6}-\u{1f1ff}]{2}$/u;
+
+function preferBundledFlags(target: HTMLElement) {
+  // Inline fonts (including legacy <font face>) outrank the editor's stylesheet.
+  // Keep their order for all non-flag characters; avoid growing the list on each save.
+  const family = target.style.fontFamily;
+  if (!family || /^(?:["']?Yue Flag Emoji["']?\s*(?:,|$)|(?:inherit|initial|unset|revert|revert-layer)$)/i.test(family)) return;
+  target.style.fontFamily = '"Yue Flag Emoji", ' + family;
+}
 
 export function safeRichTextLink(value: string): string | undefined {
   try {
@@ -91,6 +100,15 @@ export function sanitizeRichText(value: unknown): string | undefined {
     if (node.nodeType !== Node.ELEMENT_NODE) return;
     const source = node as HTMLElement;
     const tag = source.tagName.toLowerCase();
+    if (tag === 'img') {
+      // Only trust an exact text equivalent for a flag, never the URL or image bytes.
+      const alt = source.getAttribute('alt') ?? '';
+      if (alt.length === 4 && remaining >= alt.length && flagPair.test(alt)) {
+        parent.appendChild(document.createTextNode(alt));
+        remaining -= alt.length;
+      }
+      return;
+    }
     if (droppedTags.has(tag)) return;
     let target: HTMLElement = parent;
     if (allowedTags.has(tag)) {
@@ -114,6 +132,7 @@ export function sanitizeRichText(value: unknown): string | undefined {
         const size = Number(source.getAttribute('size'));
         if (Number.isInteger(size) && size >= 1 && size <= 7) target.style.fontSize = sizes[size - 1] + 'px';
       }
+      preferBundledFlags(target);
       if (tag === 'a') {
         const href = safeRichTextLink(source.getAttribute('href') ?? '');
         if (href) {

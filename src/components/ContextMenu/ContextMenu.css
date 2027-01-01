@@ -8,6 +8,47 @@
   position: relative;
 }
 
+/* 只滚动菜单内容。让二级菜单相对外壳定位，越过滚动区时不会被裁掉。 */
+.item-menu-scroll {
+  max-height: calc(100vh / var(--main-ui-scale, 1) - 30px);
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+}
+
+.item-context-menu:has(> .item-menu-scroll) {
+  min-width: min(var(--menu-min-width, 210px), var(--menu-available-width, 100vw));
+  max-width: var(--menu-available-width, 100vw);
+}
+
+.item-menu-scroll .menu-item {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.item-menu-scroll .menu-item > svg {
+  flex-shrink: 0;
+}
+
+.item-menu-scroll > .with-submenu {
+  position: static;
+}
+
+.item-menu-scroll > .with-submenu > .menu-surface {
+  top: var(--submenu-anchor, 0px);
+  width: max-content;
+  min-width: min(var(--submenu-min, var(--menu-min-width, 210px)), var(--submenu-room, 100vw));
+  overscroll-behavior: contain;
+}
+
+.item-menu-scroll .text-submenu {
+  --submenu-min: 178px;
+}
+
+.item-menu-scroll .color-preset-submenu {
+  --submenu-min: 248px;
+}
+
 .text-submenu,
 .directory-submenu {
   position: absolute;
@@ -493,6 +534,14 @@
   white-space: nowrap;
 }
 
+.context-menu-directory-heading small {
+  color: var(--accent);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .compact-context-menus {
   --menu-item-height: 29px;
   --menu-font-size: 13px;
@@ -652,6 +701,53 @@
   color: var(--muted, #aaa);
   opacity: .85;
   overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* V301: keep each context menu readable by ownership and object type. */
+.context-menu-section-label {
+  padding: 6px 10px 3px;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: .04em;
+  line-height: 1.2;
+  text-transform: uppercase;
+  user-select: none;
+}
+
+.context-menu-section-label + .menu-item {
+  margin-top: 1px;
+}
+
+.context-menu-object-heading {
+  display: grid;
+  gap: 2px;
+  padding: 7px 10px 8px;
+  border-bottom: 1px solid var(--border);
+  margin: -1px 2px 4px;
+  min-width: 0;
+}
+
+.context-menu-object-heading span {
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 800;
+}
+
+.context-menu-object-heading strong {
+  overflow: hidden;
+  color: var(--text);
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.context-menu-object-heading small {
+  overflow: hidden;
+  color: var(--accent);
+  font-size: 11px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }

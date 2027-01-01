@@ -1053,7 +1053,14 @@ fn native_loop(config: Arc<Mutex<NativeEdgeOptions>>) {
       || (!window_alive(cached_main) && last_lookup.elapsed() > Duration::from_millis(50));
     if lookup_due {
       let main = resolve_window(&MAIN_HWND, "Yue launcher");
-      let strip = resolve_window(&STRIP_HWND, "edge-strip");
+      // 默认用主窗口边缘，不为不存在的独立条周期性枚举桌面窗口。
+      // 仍跟踪已创建的条，切换模式或停用时需要将其隐藏。
+      let strip = if cfg.enabled && !cfg.use_main_window_strip {
+        resolve_window(&STRIP_HWND, "edge-strip")
+      } else {
+        let known = STRIP_HWND.load(Ordering::SeqCst) as HWND;
+        if window_alive(known) { known } else { std::ptr::null_mut() }
+      };
       if main != cached_main || strip != cached_strip {
         edge_log(&format!("window handles main={:?} strip={:?}", main, strip));
       }

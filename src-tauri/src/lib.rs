@@ -1,6 +1,7 @@
 mod background_media;
 mod blocking;
 mod commands;
+mod config_file;
 mod edge_dock;
 mod edge_dock_native;
 mod exe_pick;
@@ -20,6 +21,7 @@ mod image_card;
 mod image_ocr;
 mod quicker_ocr;
 pub mod ppocr;
+#[cfg(not(feature = "lite-ocr"))]
 mod ppocr_high;
 mod mapped_folder;
 mod start_menu;
@@ -475,6 +477,7 @@ pub fn run() {
       html_folder::allow_html_preview,
       html_folder::trash_html_page,
       image_card::allow_image_preview,
+      image_card::save_image_card_copy,
       image_ocr::ocr_image,
       image_ocr::ocr_image_builtin,
       image_ocr::ocr_image_high,
@@ -484,6 +487,10 @@ pub fn run() {
       html_folder::open_html_folder_location,
       commands::save_config,
       commands::load_config,
+      commands::write_update_backup,
+      commands::read_update_backup,
+      commands::archive_update_backup,
+      commands::local_autosave_path,
       github_backup::github_backup_connect,
       github_backup::github_backup_create_repository,
       github_backup::github_backup_save,

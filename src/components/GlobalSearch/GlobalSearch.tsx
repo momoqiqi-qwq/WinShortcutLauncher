@@ -1,9 +1,9 @@
-import { invoke } from '@tauri-apps/api/core';
+import { saveConfigToPath } from '../../hooks/useAutoSave';
 import { save } from '@tauri-apps/plugin-dialog';
 import { Component, useEffect, useMemo, useRef, useState, type ErrorInfo, type ReactNode } from 'react';
 import { useAppStore } from '../../stores/appStore';
-import { flushAppStorePersistence } from '../../stores/appStore/persistence';
-import type { SettingsTabId, ShortcutItem } from '../../types';
+import { switchWorkspace } from '../../lib/profileSession';
+import type { SettingsTabId } from '../../types';
 import { GlobalSearchModal } from './GlobalSearchModal';
 import { uiAlert, uiConfirm } from '../../lib/uiDialog';
 import { launchShortcutItem } from '../../lib/launchShortcut';
@@ -14,8 +14,6 @@ import {
   getActiveConfigProfileId,
   getConfigProfileConfig,
   listConfigProfiles,
-  saveConfigProfileConfig,
-  setActiveConfigProfileId,
 } from '../../lib/configProfiles';
 import { requestSettingsItem, requestSettingsTab } from '../../lib/settingsCatalog';
 import { showLauncherNotice } from '../../lib/notify';
@@ -54,8 +52,6 @@ function GlobalSearchContent({ open, onClose, closing }: GlobalSearchProps) {
   const recordCommandUsage = useAppStore((state) => state.recordCommandUsage);
   const clearLaunchStats = useAppStore((state) => state.clearLaunchStats);
   const resetSettingsOnly = useAppStore((state) => state.resetSettingsOnly);
-  const exportConfig = useAppStore((state) => state.exportConfig);
-  const importConfig = useAppStore((state) => state.importConfig);
 
   // V234: 「全配置」「便签正文」不再是每次打开都关的一次性筛选 —— 初值取上次的状态，
   // 关掉面板、重启程序都保持；用户主动关掉才落回关闭。
@@ -178,7 +174,7 @@ function GlobalSearchContent({ open, onClose, closing }: GlobalSearchProps) {
 
   /**
    * V226: 跨配置条目要「定位」时得先把那个配置加载成当前配置 —— 复用配置菜单里的切换流程
-   * （存盘当前配置 → 读目标配置 → importConfig → flush → 记住活动配置）。
+   * （事务提交成功后才更新工作区）。
    * 纯启动项目不需要切换，所以只有 locate / 跳目录 / 便签才走这里。
    */
   async function ensureProfileActive(entry: PaletteEntry) {
@@ -187,12 +183,7 @@ function GlobalSearchContent({ open, onClose, closing }: GlobalSearchProps) {
     const activeId = getActiveConfigProfileId() || '';
     if (activeId === targetId) return true;
     const label = entry.profileName || '未命名配置';
-    const targetConfig = await getConfigProfileConfig(targetId);
-    if (!targetConfig) throw new Error(`配置「${label}」的数据已不存在。`);
-    if (activeId) await saveConfigProfileConfig(activeId, exportConfig());
-    importConfig(targetConfig, { keepItemClipboard: true });
-    flushAppStorePersistence();
-    setActiveConfigProfileId(targetId);
+    await switchWorkspace({ id: targetId });
     profileCacheRef.current = null;
     // V234: 换了当前配置，其它配置的条目池要重读 —— 否则「全配置」会一直用切换前的旧数据。
     profileLoadedRef.current = false;
@@ -230,13 +221,9 @@ function GlobalSearchContent({ open, onClose, closing }: GlobalSearchProps) {
   async function exportConfiguration() {
     const target = await save({ title: '导出配置备份', defaultPath: 'yue-launcher-config.json', filters: [{ name: 'JSON', extensions: ['json'] }] });
     if (!target) return false;
-    await invoke('save_config', { config: JSON.stringify(exportConfig(), null, 2), path: target });
+    await saveConfigToPath(target);
     showLauncherNotice(`配置已导出：${target}`);
     return true;
-  }
-
-  async function launchItem(item: ShortcutItem) {
-    await launchShortcutItem(item, false);
   }
 
   async function navigateEntry(entry: PaletteEntry) {
@@ -283,7 +270,7 @@ function GlobalSearchContent({ open, onClose, closing }: GlobalSearchProps) {
         if (action === 'locate') {
           await ensureProfileActive(entry);
           locate(entry.groupId, entry.directoryId, entry.item.id);
-        } else await launchItem(entry.item);
+        } else if (!await launchShortcutItem(entry.item, false)) return;
       } else if (entry.kind === 'group') {
         await ensureProfileActive(entry);
         locate(entry.groupId);

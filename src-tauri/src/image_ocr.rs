@@ -138,6 +138,16 @@ pub async fn ocr_image_high(source: String) -> Result<OcrOutcome, String> {
   crate::blocking::offload(move || recognize_source_high(&source)).await
 }
 
+#[cfg(feature = "lite-ocr")]
+fn recognize_source_high(raw: &str) -> Result<OcrOutcome, String> {
+  // The IPC interface and selectable text layer remain available offline.
+  // Report the actual engine instead of advertising the absent high-accuracy model.
+  let mut outcome = recognize_source_builtin(raw)?;
+  outcome.language = "PP-OCR（轻量版内置）".to_string();
+  Ok(outcome)
+}
+
+#[cfg(not(feature = "lite-ocr"))]
 fn recognize_source_high(raw: &str) -> Result<OcrOutcome, String> {
   let (rgba, width, height, downscaled) = load_pixels(raw)?;
   let recognized = crate::ppocr_high::recognize(&rgba, width, height)?;

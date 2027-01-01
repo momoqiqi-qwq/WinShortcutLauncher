@@ -11,7 +11,7 @@ export interface SettingsSearchItem {
   targetId?: string;
   keywords: string[];
   quickControl?:
-    | { kind: 'toggle'; setting: 'showFullItemName' | 'modernWinUI3Mode' | 'sidebarShowFullNames' | 'colorfulTextEnabled' | 'presentationMode' }
+    | { kind: 'toggle'; setting: 'showFullItemName' | 'modernWinUI3Mode' | 'sidebarShowFullNames' | 'colorfulTextEnabled' | 'presentationMode' | 'autoFillGrid' }
     | { kind: 'range'; setting: 'charsPerLine' | 'fontScale' | 'settingsFontSize'; min: number; max: number; step?: number };
 }
 
@@ -19,6 +19,7 @@ export const SETTINGS_SEARCH_ITEMS: SettingsSearchItem[] = [
   { id: 'theme-preset', label: '主题与配色', description: '切换内置主题和扩展主题', tab: 'general', focusText: '主题', keywords: ['深色', '浅色', '颜色', '外观'] },
   { id: 'modern-winui3-mode', label: '现代 WinUI 3 模式', description: '切换 Windows 11 / WinUI 3 风格的圆角、层级和交互动效', tab: 'interface', focusText: '现代 WinUI 3 模式', targetId: 'modern-winui3-mode', keywords: ['winui', 'winui3', 'windows 11', '现代', '圆角', '动效', '界面模式'], quickControl: { kind: 'toggle', setting: 'modernWinUI3Mode' } },
   { id: 'colorful-text', label: '文字色彩点缀', description: '为不同界面的文字使用主题派生色，减少单调感', tab: 'interface', section: 'global', focusText: '文字色彩点缀', targetId: 'colorful-text', keywords: ['文字颜色', '字体颜色', '彩色文字', '不单调', '颜色点缀'], quickControl: { kind: 'toggle', setting: 'colorfulTextEnabled' } },
+  { id: 'auto-fill-grid', label: '自动填充空位', description: '项目卡片大小不一时自动把空白补上，排得更紧凑', tab: 'interface', section: 'global', focusText: '自动填充空位', targetId: 'auto-fill-grid', keywords: ['自动填充', '自动排列', '填空', '空位', '空白', '紧凑', '排列', '布局', '空隙', '对齐', '放不下', '浪费空间', 'auto fill', 'masonry', 'packed'], quickControl: { kind: 'toggle', setting: 'autoFillGrid' } },
   { id: 'presentation-mode', label: '演示模式', description: '文字框卡片和便签正文只显示前 3 位，投屏截图不露全文', tab: 'interface', focusText: '演示模式', targetId: 'presentation-mode', keywords: ['演示', '投屏', '录屏', '截图', '隐藏正文', '只显示前三位', '只显示前3位', '遮住文字', '马赛克', '隐私', 'presentation'], quickControl: { kind: 'toggle', setting: 'presentationMode' } },
   { id: 'ui-scale', label: '界面缩放', description: '调整主界面和设置界面的缩放', tab: 'interface', section: 'scale', focusText: '缩放', keywords: ['大小', 'ui scale', '设置缩放'] },
   { id: 'main-background', label: '主界面背景 / 动态壁纸', description: '背景图片、视频、位置、透明度和模糊', tab: 'interface', section: 'background', focusText: '主界面背景', keywords: ['壁纸', '视频', '透明度', '模糊', 'background'] },
@@ -72,6 +73,7 @@ export const SETTINGS_SEARCH_ITEMS: SettingsSearchItem[] = [
   { id: 'transfer-show-icon', label: '中转站显示文件图标', description: '控制中转列表是否解析并显示文件图标', tab: 'transfer', section: 'station', focusText: '显示文件图标', targetId: 'transfer-show-icon', keywords: ['图标', 'icon', '中转站'] },
   { id: 'transfer-confirm-clear', label: '清空中转站前确认', description: '控制清空全部中转文件前是否二次确认', tab: 'transfer', section: 'station', focusText: '清空中转站前确认', targetId: 'transfer-confirm-clear', keywords: ['清空', '确认', '防误操作'] },
   { id: 'image-browser', label: '图片浏览设置', description: '截图、裁剪、重命名和图片管理', tab: 'image', section: 'preview', focusText: '启用右上角图片浏览器', targetId: 'image-browser', keywords: ['截图', '裁剪', '重命名'] },
+  { id: 'auto-save-image-copy', label: '自动保留图片副本', description: '添加图片时将独立副本保存到本机', tab: 'image', section: 'addImage', focusText: '自动保留图片副本', targetId: 'auto-save-image-copy', keywords: ['添加图片', '备份', '保存副本', '图片卡片', '拖入'] },
   { id: 'import-center', label: '导入中心', description: '预览新增、重复、冲突并安全导入', tab: 'data', focusText: '导入中心', keywords: ['Lucy', 'Maye', 'Maya', 'JDB', 'DB', '覆盖', '合并', '冲突'] },
   { id: 'rollback-import', label: '回滚上次导入', description: '恢复到上次执行导入之前', tab: 'data', focusText: '回滚上次导入', keywords: ['恢复', '快照', '备份'] },
   { id: 'auto-save', label: '自动保存数据', description: '设置保存目录、文件名、间隔以及退出/关机保存', tab: 'data', focusText: '自动保存', keywords: ['备份', '目录', '间隔', '退出', '关机'] },

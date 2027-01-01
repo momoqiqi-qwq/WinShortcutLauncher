@@ -68,19 +68,26 @@ const server = await createServer({
   } }],
 });
 let browser;
-try {
-  await server.listen();
-  browser = await chromium.launch({ headless: true, ...(process.env.PLAYWRIGHT_EXECUTABLE_PATH ? { executablePath:process.env.PLAYWRIGHT_EXECUTABLE_PATH } : {}) });
+async function verify() {
   const context = await browser.newContext({ permissions:['clipboard-read', 'clipboard-write'] });
   const page = await context.newPage();
   await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/__rich_text_test`);
   await page.waitForFunction(() => window.ready);
   const body = page.locator('.text-card-body');
   await body.waitFor();
+  const waitForCardEditing = () => page.waitForFunction(() => {
+    const card = document.querySelector('.text-card-body');
+    return Boolean(card && card.isContentEditable && document.activeElement === card);
+  });
+  if (process.argv.includes('--flags-only')) {
+    const { verifyTextBoxFlags } = await import('./verify-text-box-flags.mjs');
+    await verifyTextBoxFlags({ page, body, context, waitForCardEditing });
+    return;
+  }
   const html = '<p style="color:#17365d;background-color:white;font-size:20px">段落 <strong>加粗</strong> <em>斜体</em></p><ul><li>第一项</li><li><a href="https://example.com/" style="color:orangered">链接</a></li></ul><table><tr><td>表格</td></tr></table>';
 
   await body.dblclick();
-  await page.waitForFunction(() => document.querySelector('.text-card-body').isContentEditable);
+  await waitForCardEditing();
   await page.keyboard.press('Control+a');
   await page.evaluate(async html => {
     await navigator.clipboard.write([new ClipboardItem({
@@ -104,6 +111,7 @@ try {
   console.log('PASS: system clipboard HTML paste, blur save, JSON reload, formatting, lists, links and tables');
 
   await body.dblclick();
+  await waitForCardEditing();
   await page.keyboard.press('Control+a');
   await page.keyboard.insertText('取消的修改');
   await page.keyboard.press('Escape');
@@ -111,7 +119,83 @@ try {
   assert.deepEqual(await page.evaluate(() => window.saved()), saved);
   console.log('PASS: Escape restores original text and formatting');
 
+  // v290: Ctrl+点击文本框里的链接直接打开，且不触发复制/多选；普通点击仍复制正文。
+  const linkText = '链接测试正文';
+  const linkBox = { text: linkText, html: '<p>看这里 <a href="https://example.com/target">示例链接</a> 结束</p>', width: 650, height: 450 };
+  await page.evaluate(box => {
+    window.__tauriInvokes = [];
+    window.__TAURI_INTERNALS__ = {
+      invoke: (cmd, args) => {
+        window.__tauriInvokes.push({ cmd, args });
+        return Promise.resolve(cmd === 'get_double_click_time_ms' ? 500 : undefined);
+      },
+      transformCallback: () => 0,
+      unregisterCallback: () => {},
+      metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } },
+    };
+    window.loadItem(box);
+    window.store.setState({ selectedItemIds: [] });
+  }, linkBox);
+  await body.locator('a').waitFor();
+  const linkAnchor = body.locator('a');
+  const fixtureUrl = page.url();
+  const preservedClipboard = await page.evaluate(async () => {
+    const [item] = await navigator.clipboard.read();
+    if (!item || !item.types.includes('text/html') || !item.types.includes('text/plain')) return null;
+    return {
+      html: await (await item.getType('text/html')).text(),
+      text: await (await item.getType('text/plain')).text(),
+    };
+  });
+  await page.evaluate(() => navigator.clipboard.writeText('__sentinel__'));
+  await page.waitForTimeout(700);
+  await linkAnchor.click({ modifiers: ['Control'] });
+  await page.waitForFunction(() => window.__tauriInvokes.some(entry => entry.cmd === 'launch_item'));
+  const linkLaunches = await page.evaluate(() => window.__tauriInvokes.filter(entry => entry.cmd === 'launch_item'));
+  assert.equal(linkLaunches.length, 1);
+  assert.equal(linkLaunches[0].args.path, 'https://example.com/target');
+  assert.equal(linkLaunches[0].args.urlOpenMode, 'default');
+  await page.waitForTimeout(700);
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), '__sentinel__');
+  assert.deepEqual(await page.evaluate(() => window.store.getState().selectedItemIds), []);
+  assert.equal(page.url(), fixtureUrl);
+  console.log('PASS: Ctrl+click on a text-box link launches the URL without copying or selecting the card');
+
+  // 普通左键点击链接仍是复制整段正文（文本框原有语义），不会打开链接。
+  await page.evaluate(() => { window.__tauriInvokes = []; });
+  await page.waitForTimeout(700);
+  await linkAnchor.click();
+  await page.waitForFunction(async text => (await navigator.clipboard.readText()) === text, linkText, { timeout: 4000 });
+  assert.equal(await page.evaluate(() => window.__tauriInvokes.filter(entry => entry.cmd === 'launch_item').length), 0);
+  console.log('PASS: plain click on a text-box link still copies the note text');
+
+  // Ctrl+点击没落在链接上：保持原有行为（Ctrl 切换多选选中），不打开链接。
+  await page.evaluate(() => { window.__tauriInvokes = []; window.store.setState({ selectedItemIds: [] }); });
+  const linkBodyBox = await body.boundingBox();
+  await page.keyboard.down('Control');
+  await page.mouse.click(linkBodyBox.x + 4, linkBodyBox.y + 4);
+  await page.keyboard.up('Control');
+  await page.waitForFunction(() => window.store.getState().selectedItemIds.includes('t'));
+  assert.equal(await page.evaluate(() => window.__tauriInvokes.filter(entry => entry.cmd === 'launch_item').length), 0);
+  console.log('PASS: Ctrl+click outside a link keeps the existing card selection behavior');
+
+  // 双击文本框仍然进入编辑。
+  await page.evaluate(box => window.loadItem(box), linkBox);
   await body.dblclick();
+  await waitForCardEditing();
+  await page.keyboard.press('Escape');
+  console.log('PASS: double-click still enters text editing after the Ctrl+click link change');
+  await page.evaluate(() => { delete window.__TAURI_INTERNALS__; });
+  await page.evaluate(async savedClipboard => {
+    window.store.setState({ selectedItemIds: [] });
+    if (!savedClipboard) return;
+    await navigator.clipboard.write([new ClipboardItem({
+      'text/html': new Blob([savedClipboard.html], { type: 'text/html' }),
+      'text/plain': new Blob([savedClipboard.text], { type: 'text/plain' }),
+    })]);
+  }, preservedClipboard);
+  await body.dblclick();
+  await waitForCardEditing();
   await page.keyboard.press('Control+a');
   await page.keyboard.press('Control+b');
   await page.keyboard.insertText('只改格式');
@@ -119,6 +203,7 @@ try {
   const formatted = await page.evaluate(() => window.saved());
   assert.match(formatted.html, /font-weight|<b>|<strong>/);
   await body.dblclick();
+  await waitForCardEditing();
   await page.keyboard.press('Control+a');
   await page.keyboard.press('Control+b');
   await page.keyboard.press('Control+Enter');
@@ -143,6 +228,7 @@ try {
 
   await page.evaluate(() => window.loadItem());
   await body.dblclick();
+  await waitForCardEditing();
   await page.keyboard.press('Control+a');
   await page.keyboard.insertText('纯文本\\n仍然可用');
   await page.locator('#outside').click();
@@ -170,7 +256,7 @@ try {
   const denseText = '字'.repeat(6005) + 'TAIL';
   await page.evaluate(() => window.loadItem());
   await body.dblclick();
-  await page.waitForFunction(() => document.activeElement === document.querySelector('.text-card-body') && document.activeElement.isContentEditable);
+  await waitForCardEditing();
   await page.evaluate(async text => {
     const denseHtml = [...text].map(char => '<span>' + char + '</span>').join('');
     if (window.rich.sanitizeRichText(denseHtml) !== undefined) throw new Error('dense HTML must fall back');
@@ -186,6 +272,11 @@ try {
   await page.locator('#outside').click();
   assert.equal(await page.evaluate(() => window.saved().text), denseText);
   console.log('PASS: excessive HTML node/depth counts fall back to full plain text without losing the tail');
+}
+try {
+  await server.listen();
+  browser = await chromium.launch({ headless: true, ...(process.env.PLAYWRIGHT_EXECUTABLE_PATH ? { executablePath:process.env.PLAYWRIGHT_EXECUTABLE_PATH } : {}) });
+  await verify();
 } finally {
   await browser?.close();
   await server.close();

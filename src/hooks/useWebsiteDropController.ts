@@ -4,7 +4,7 @@ import { listen } from '@tauri-apps/api/event';
 import { useDragDrop } from './useDragDrop';
 import { useAppStore } from '../stores/appStore';
 import { uiWebsiteNameChoice } from '../lib/uiDialog';
-import { createFastShortcutItemsFromPaths, createUrlShortcut, hydrateShortcutItemsFromPaths } from '../lib/createShortcutItems';
+import { createUrlShortcut } from '../lib/createShortcutItems';
 import { resolveWebsiteTitle, shouldApplyDeferredWebsiteTitle, websiteMetadataPatch } from '../lib/websiteTitle';
 import { buildOnlineFaviconUrl } from '../lib/faviconProviders';
 import { showLauncherNotice } from '../lib/notify';
@@ -32,7 +32,8 @@ import { consumeIconDrop, isIconDropZoneAt, isIconDropZoneElement, toCssPoint } 
 import { isStartMenuDirectory } from '../lib/startMenu';
 import { isMappedDirectory } from '../lib/mappedFolder';
 import { copyHtmlIntoFolder, getHtmlPath, isHtmlDirectory } from '../lib/htmlFolder';
-import { imageCardPatch, isImageFilePath } from '../lib/imageCard';
+import { isImageFilePath } from '../lib/imageCard';
+import { addImageCards } from '../lib/imageImport';
 import type { BrowserRouteOverride, Directory, Group, ItemClickAction } from '../types';
 
 export type DropTargetSelection = { groupId: string; directoryId: string } | null;
@@ -437,12 +438,7 @@ export function useWebsiteDropController({ disabled }: WebsiteDropControllerOpti
     const imagePaths = imageTarget ? paths.filter((path) => isImageFilePath(path.trim())) : [];
     const restPaths = imagePaths.length ? paths.filter((path) => !isImageFilePath(path.trim())) : paths;
     if (imageTarget && imagePaths.length) {
-      const imageItems = createFastShortcutItemsFromPaths(imagePaths).map((item) => ({ ...item, ...imageCardPatch() }));
-      useAppStore.getState().addItems(imageTarget.groupId, imageTarget.directoryId, imageItems);
-      showLauncherNotice(imagePaths.length > 1 ? `已添加 ${imagePaths.length} 个图片项目` : '已添加图片项目');
-      void hydrateShortcutItemsFromPaths(imagePaths, imageItems.map((item) => item.id), (itemId, patch) => {
-        useAppStore.getState().updateItem(itemId, patch);
-      }).catch(() => undefined);
+      void addImageCards(imageTarget.groupId, imageTarget.directoryId, imagePaths);
       if (!restPaths.length) return;
     }
     void (async () => {

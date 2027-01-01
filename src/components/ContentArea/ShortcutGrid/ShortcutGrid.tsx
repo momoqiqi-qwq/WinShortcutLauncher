@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import {
   DndContext,
   KeyboardSensor,
@@ -14,7 +14,7 @@ import {
   rectSortingStrategy,
   sortableKeyboardCoordinates,
 } from '@dnd-kit/sortable';
-import { CheckSquare, Inbox, RefreshCw, Search, X } from 'lucide-react';
+import { CheckSquare, Inbox, LayoutGrid, RefreshCw, Search, X } from 'lucide-react';
 import type { Directory, DisplaySettings, Group, ShortcutItem } from '../../../types';
 import { useAppStore } from '../../../stores/appStore';
 import { sortShortcutItemsForDisplay } from '../../../lib/sort';
@@ -28,6 +28,8 @@ import { getMappedPath, isMappedDirectory } from '../../../lib/mappedFolder';
 import { moveClusterBlock, resolveColorFrameClusters, resolveColorFrameColors } from '../../../lib/colorFrames';
 import type { ColorFrameCluster } from '../../../lib/colorFrames';
 import { getEffectiveCardMinHeight, getEffectiveCardWidth } from '../../../lib/cardMetrics';
+import { gridNeighbor, gridReadingOrder } from '../../../lib/gridNavigation';
+import { usePackedGrid } from '../usePackedGrid';
 import { ItemColorClusterFrames } from '../ItemColorClusterFrames';
 import type { MirrorKind } from '../../../lib/folderMirror';
 
@@ -109,12 +111,10 @@ export function ShortcutGrid({
   }, [activeDirectory.items, activeGroup, display.sortMode, experience.pinnedItemsFirst, isAllDirectory, isStartMenuDirectory, isMappedDirectory, startMenuItems, mappedItems]);
 
   const filteredItems = useMemo(
-    () => items.filter((item) => matchesItemQuery(item, query, experience.searchIncludesPath)),
+    () => query.trim() ? items.filter((item) => matchesItemQuery(item, query, experience.searchIncludesPath)) : items,
     [experience.searchIncludesPath, items, query],
   );
   const ids = useMemo(() => filteredItems.map((item) => item.id), [filteredItems]);
-  // v254: Shift 连选按「你看到的顺序」量范围，所以每帧的显示顺序都交给 store 一份。
-  useEffect(() => { setItemViewOrder(ids); }, [ids, setItemViewOrder]);
   // v148: 相邻组合 —— 内容区按显示顺序（含搜索过滤后的顺序）分组，组内共用同一基色系。
   const frameColors = useMemo(() => resolveColorFrameColors(
     filteredItems.map((item) => ({ id: item.id, color: item.color })),
@@ -127,8 +127,9 @@ export function ShortcutGrid({
   // v156: 同色相邻成组框 —— 与顶部父目录（v138）同一套规则，按显示顺序把「实际渲染色相同且相邻」的项目并成一组。
   // 用 frameColors（组合后的颜色）而不是 item.color：用户看到同色才框，相邻组合模式下组内渐浅就不会被硬框成一个色块。
   const colorClusters = useMemo(
-    () => resolveColorFrameClusters(filteredItems.map((item) => ({ id: item.id, color: frameColors[item.id] }))),
-    [filteredItems, frameColors],
+    () => display.colorFrameClusterFrame === false ? [] :
+      resolveColorFrameClusters(filteredItems.map((item) => ({ id: item.id, color: frameColors[item.id] }))),
+    [filteredItems, frameColors, display.colorFrameClusterFrame],
   );
   const showColorClusters = (display.colorFrameClusterFrame ?? true) && colorClusters.length > 0;
   const gridRef = useRef<HTMLDivElement | null>(null);
@@ -141,6 +142,14 @@ export function ShortcutGrid({
     && !mirrorKind
     && !multiSelectMode;
   const selectedItemIdSet = useMemo(() => new Set(selectedItemIds), [selectedItemIds]);
+  // v286: 自动填充空位 —— 卡片改成按坐标摆，图片卡片 / 文字框留下的空白由后面的项目补上。
+  const autoFillGrid = display.autoFillGrid === true;
+  const packedLayout = usePackedGrid(gridRef, ids, autoFillGrid, display.gridGap, sorting, ':scope > .item-card[data-item-id]');
+  const readingOrder = useMemo(() => packedLayout ? gridReadingOrder(ids, packedLayout.positions) : ids, [ids, packedLayout]);
+  useLayoutEffect(() => { setItemViewOrder(readingOrder); }, [readingOrder, setItemViewOrder]);
+  useLayoutEffect(() => () => setItemViewOrder([]), [setItemViewOrder]);
+  const updateDirectoryDisplay = useAppStore(state => state.updateDirectoryDisplay);
+  const hasResizableCards = items.some(item => item.imageSize || item.textBox || item.folderFrame);
   const itemDragActivationConstraint = behavior.launchMode === 'single'
     ? { distance: Math.max(2, Math.min(8, Math.round((behavior.itemDragTolerance ?? 10) / 2))) }
     : { distance: 8 };
@@ -161,7 +170,7 @@ export function ShortcutGrid({
     function focusSelectedCard(itemId: string) {
       window.setTimeout(() => {
         // v162: 直接按属性值查询，不再把所有卡片都取出来再逐个比对。
-        const target = document.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(itemId)}"]`);
+        const target = gridRef.current?.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(itemId)}"]`);
         target?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
       }, 0);
     }
@@ -171,6 +180,7 @@ export function ShortcutGrid({
     }
 
     async function handleKeyDown(event: KeyboardEvent) {
+      if (sorting || event.defaultPrevented || document.body.dataset.uiDialogOpen === 'true') return;
       const target = event.target as HTMLElement | null;
       const isSearchFocused = document.activeElement === searchRef.current;
       if (isSearchFocused) {
@@ -181,7 +191,7 @@ export function ShortcutGrid({
         }
         return;
       }
-      if (target?.closest('input, textarea, select, [contenteditable="true"]') || hasBlockingOverlay()) return;
+      if (target?.closest('input, textarea, select, button, [contenteditable="true"]') || hasBlockingOverlay()) return;
 
       if (shortcutMatchesEvent(shortcuts.focusPageSearch, event)) {
         event.preventDefault();
@@ -220,16 +230,21 @@ export function ShortcutGrid({
       if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
       if (filteredItems.length === 0) return;
       event.preventDefault();
-      const currentIndex = filteredItems.findIndex((item) => selectedItemIdSet.has(item.id));
-      const nextIndex = nextKeyboardItemIndex(currentIndex, filteredItems.length, event.key);
-      const nextItem = filteredItems[nextIndex];
-      if (!nextItem) return;
-      selectItem(nextItem.id, false);
-      focusSelectedCard(nextItem.id);
+      const currentIndex = readingOrder.findIndex(id => selectedItemIdSet.has(id));
+      let nextId = readingOrder[nextKeyboardItemIndex(currentIndex, readingOrder.length, event.key)];
+      if (currentIndex >= 0 && event.key.startsWith('Arrow') && gridRef.current) {
+        const cards = Array.from(gridRef.current.querySelectorAll<HTMLElement>(':scope > .item-card[data-item-id]'), el => ({
+          id: el.dataset.itemId!, x: el.offsetLeft, y: el.offsetTop, width: el.offsetWidth, height: el.offsetHeight,
+        }));
+        nextId = gridNeighbor(cards, readingOrder[currentIndex], event.key) ?? nextId;
+      }
+      if (!nextId) return;
+      selectItem(nextId, false);
+      focusSelectedCard(nextId);
     }
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [experience.keyboardNavigation, experience.typeToSearch, filteredItems, selectedItemIdSet, selectItem, shortcuts]);
+  }, [experience.keyboardNavigation, experience.typeToSearch, filteredItems, readingOrder, selectedItemIdSet, selectItem, shortcuts, sorting]);
 
   function handleDragEnd(event: DragEndEvent) {
     const { active, over } = event;
@@ -311,6 +326,17 @@ export function ShortcutGrid({
       );
     }
 
+    // v286: 自动填充开启且坐标已经算好时，卡片改成绝对定位；否则照旧走 flex 排。
+    const packedPositions = autoFillGrid ? packedLayout?.positions : undefined;
+    const packedPositionStyle = (id: string): CSSProperties | undefined => {
+      const position = packedPositions?.[id];
+      return position ? { position: 'absolute', left: position.x, top: position.y } : undefined;
+    };
+    const gridClassName = autoFillGrid ? 'packed-grid' : '';
+    const gridStyle = autoFillGrid && packedLayout
+      ? ({ height: packedLayout.height } as CSSProperties)
+      : undefined;
+
     const cards = filteredItems.map((item) => (
       <ItemCard
         key={item.id}
@@ -320,6 +346,7 @@ export function ShortcutGrid({
         behavior={behavior}
         transferStation={transferStation}
         frameColor={frameColors[item.id]}
+        positionStyle={packedPositionStyle(item.id)}
         onContextMenu={onContextMenuItem}
       />
     ));
@@ -334,12 +361,14 @@ export function ShortcutGrid({
         dragEnabled={clusterDragEnabled}
         insertIndicatorRef={clusterIndicatorRef}
         onClusterDrop={handleClusterDrop}
+        layoutKey={packedLayout}
+        backfill={!autoFillGrid}
       />
     ) : null;
 
     if (isAllDirectory || mirrorKind) {
       return (
-        <div ref={gridRef} className="items-grid all-items-grid">
+        <div ref={gridRef} className={`items-grid all-items-grid ${gridClassName}`} style={gridStyle}>
           {clusterFrames}
           {cards}
         </div>
@@ -358,7 +387,7 @@ export function ShortcutGrid({
         }}
       >
         <SortableContext items={ids} strategy={rectSortingStrategy}>
-          <div ref={gridRef} className="items-grid">
+          <div ref={gridRef} className={`items-grid ${gridClassName}`} style={gridStyle}>
             {clusterFrames}
             {cards}
             {/* v227: 整组拖动时的落点指示条（不占布局，位置由拖动运行时写入）。 */}
@@ -386,6 +415,13 @@ export function ShortcutGrid({
             </button>
           )}
           <span>{filteredItems.length}/{items.length}</span>
+          {hasResizableCards && !multiSelectMode && (
+            <button type="button" className="toolbar-clear grid-fill-toggle" aria-pressed={autoFillGrid}
+              title={`本页自动填充空位：${autoFillGrid ? '开' : '关'}，点击切换`}
+              onClick={() => updateDirectoryDisplay(activeDirectory.id, { autoFillGrid: !autoFillGrid })}>
+              <LayoutGrid size={14} aria-hidden />自动填充
+            </button>
+          )}
           {mirrorKind && (
             <button
               type="button"

@@ -816,8 +816,59 @@ fn open_file_location_blocking(path: &str) -> Result<(), String> {
 
 /// 写整份配置 JSON。文件可能有几百 KB，别占着主线程。
 #[tauri::command]
-pub async fn save_config(config: String, path: String) -> Result<(), String> {
-  crate::blocking::offload(move || fs::write(path, config).map_err(|error| error.to_string())).await
+pub async fn save_config(config: String, path: String, skip_if_unchanged: Option<bool>) -> Result<bool, String> {
+  crate::blocking::offload(move || crate::config_file::save_config_if_needed(
+    Path::new(&path), config.as_bytes(), skip_if_unchanged.unwrap_or(false),
+  ).map_err(|error| error.to_string())).await
+}
+
+// Version-scoped update snapshots live outside WebView/IndexedDB and outside the install tree.
+fn recovery_path(app: &tauri::AppHandle, target: &str) -> Result<PathBuf, String> {
+  use tauri::Manager;
+  if target.len() > 40 || target.split('.').count() != 3
+    || !target.split('.').all(|part| !part.is_empty() && part.bytes().all(|c| c.is_ascii_digit())) {
+    return Err("无效的更新版本".into());
+  }
+  Ok(app.path().app_local_data_dir().map_err(|e| e.to_string())?
+    .join("config-recovery").join(format!("before-{target}.json")))
+}
+
+#[tauri::command]
+pub async fn write_update_backup(app: tauri::AppHandle, target: String, json: String) -> Result<(), String> {
+  let path = recovery_path(&app, &target)?;
+  crate::blocking::offload(move || crate::config_file::write_verified_update(&path, json.as_bytes())
+    .map_err(|e| e.to_string())).await
+}
+
+#[tauri::command]
+pub async fn read_update_backup(app: tauri::AppHandle) -> Result<Option<String>, String> {
+  let path = recovery_path(&app, &app.package_info().version.to_string())?;
+  crate::blocking::offload(move || match fs::read_to_string(path) {
+    Ok(s) => Ok(Some(s)), Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+    Err(e) => Err(e.to_string()),
+  }).await
+}
+
+/// Keep the last checked snapshot available for manual recovery without re-applying it on later starts.
+#[tauri::command]
+pub async fn archive_update_backup(app: tauri::AppHandle) -> Result<(), String> {
+  let path = recovery_path(&app, &app.package_info().version.to_string())?;
+  crate::blocking::offload(move || match fs::rename(&path, path.with_extension("checked.json")) {
+    Ok(()) => Ok(()), Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+    Err(e) => Err(e.to_string()),
+  }).await
+}
+
+#[tauri::command]
+pub async fn local_autosave_path(app: tauri::AppHandle, profile_id: String) -> Result<String, String> {
+  use tauri::Manager;
+  use sha2::{Digest, Sha256};
+  let dir = app.path().app_local_data_dir().map_err(|e| e.to_string())?.join("autosaves");
+  crate::blocking::offload(move || {
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let key = format!("{:x}", Sha256::digest(profile_id.as_bytes()));
+    Ok(dir.join(format!("profile-{key}.json")).to_string_lossy().into_owned())
+  }).await
 }
 
 #[tauri::command]

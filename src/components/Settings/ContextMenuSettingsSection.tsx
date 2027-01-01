@@ -74,15 +74,15 @@ const AREA_LABELS: Record<AreaContextMenuItemId, { label: string; hint: string }
   addUrl: { label: '添加网址', hint: '内容区 · 打开添加网站窗口。' },
   addSystem: { label: '添加系统功能', hint: '内容区 · 添加 Windows 系统工具。' },
   iconSize: { label: '当前子目录图标大小', hint: '内容区 · 只调整当前子目录。' },
-  viewMode: { label: '当前子目录查看方式', hint: '内容区 · 只调整当前子目录。' },
+  viewMode: { label: '当前子目录查看方式', hint: '内容区 · 调整本页网格和自动填充空位。HTML 页面仅提供自动填充。' },
   sortMode: { label: '当前子目录排序方式', hint: '内容区 · 只调整当前子目录。' },
   directoryColumns: { label: '当前父目录子目录列数', hint: '侧栏 · 设置左侧子目录列表在当前父目录下显示几列。' },
   sidebarFullNames: { label: '完整子目录名称', hint: '侧栏 · 开启后左侧子目录名称完整换行显示，不再按行数省略。' },
   globalIconSize: { label: '统一图标大小', hint: '内容区 · 调整所有子目录的默认图标大小。' },
   globalViewMode: { label: '统一查看方式', hint: '内容区 · 调整所有子目录的默认查看方式。' },
   globalSortMode: { label: '统一排序方式', hint: '内容区 · 调整所有子目录的默认排序方式。' },
-  refreshIcons: { label: '刷新本页图标', hint: '内容区 · 只补齐当前页没有图标的项目。' },
-  linkDirectory: { label: '链接子目录', hint: '侧栏 · 在新建子目录的子菜单里；把别的子目录（可跨配置）链接进来，内容实时镜像。' },
+  refreshIcons: { label: '刷新本页图标或目录', hint: '内容区 · 普通页面补齐缺失图标，开始菜单、映射文件夹和 HTML 目录重新扫描来源。' },
+  linkDirectory: { label: '链接子目录', hint: '侧栏 · 在“新建子目录”中链接其他子目录。隐藏“新建子目录”后，这一项单独显示。' },
   linkGroup: { label: '链接父目录', hint: '内容区 · 新建一个链接父目录，整个父目录（含子目录与项目，可跨配置）实时镜像过来。' },
 };
 
@@ -170,11 +170,21 @@ export function ContextMenuSettingsSection() {
         <div className="settings-section-title-row">
           <div>
             <h3><MousePointer2 size={17} /> 右键菜单</h3>
-            <p className="settings-hint">父目录、子目录、空白处分别使用三套独立菜单，修改后会在对应位置立即生效。</p>
+            <p className="settings-hint">父目录、子目录、空白处分别使用三套独立菜单；项目卡片和 HTML 页面卡片会按自身类别自动显示对应菜单。</p>
           </div>
           <span className="diagnostic-result-badge healthy">{visibleCount}/{config.ids.length} 显示</span>
         </div>
 
+        <div className="context-menu-location-guide" aria-label="右键菜单位置说明">
+          <div className="context-menu-location-guide-title">菜单位置说明</div>
+          <div className="context-menu-location-guide-grid">
+            <div><strong>顶栏父目录标签</strong><span>父目录复制、链接、合并、配色与删除</span></div>
+            <div><strong>左侧子目录标签</strong><span>子目录复制、移动、专用来源、改名与清理</span></div>
+            <div><strong>侧栏空白处</strong><span>新建子目录、列数和完整名称</span></div>
+            <div><strong>内容区空白处</strong><span>粘贴、添加项目、当前页与全局视图</span></div>
+            <div><strong>项目 / HTML 卡片</strong><span>打开、编辑、卡片外观、复制移动与删除</span></div>
+          </div>
+        </div>
         <div className="context-menu-category-tabs" role="tablist" aria-label="右键菜单位置">
           {CATEGORY_ORDER.map((id) => {
             const Icon = CATEGORY_META[id].icon;

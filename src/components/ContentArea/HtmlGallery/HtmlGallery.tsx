@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ComponentPropsWithoutRef } from 'react';
 import { DndContext, KeyboardSensor, PointerSensor, closestCenter, useSensor, useSensors } from '@dnd-kit/core';
 import { SortableContext, rectSortingStrategy, sortableKeyboardCoordinates, useSortable } from '@dnd-kit/sortable';
+import { usePackedGrid } from '../usePackedGrid';
 import { CSS } from '@dnd-kit/utilities';
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
@@ -184,6 +185,8 @@ export function HtmlGallery({ directory, onContextMenuPage }: HtmlGalleryProps) 
     });
   }, [viewPages, query, directory]);
   const visiblePaths = useMemo(() => filteredPages.map((page) => page.path), [filteredPages]);
+  const packed = usePackedGrid(cardsRef, visiblePaths, Boolean(root && display.autoFillGrid),
+    display.gridGap, sorting || Boolean(drag), ':scope > .html-card[data-html-path]');
 
   // v175: 相邻颜色组合 —— 与内容区项目卡片同一套规则（按当前显示顺序分组，组内共用基色系）。
   const frameColors = useMemo(() => resolveColorFrameColors(
@@ -631,9 +634,11 @@ export function HtmlGallery({ directory, onContextMenuPage }: HtmlGalleryProps) 
         }}
       >
       <SortableContext items={visiblePaths} strategy={rectSortingStrategy}>
-      <div className={`html-cards ${sorting ? 'is-sorting' : ''} ${drag ? 'is-resizing' : ''}`} ref={cardsRef}>
+      <div className={`html-cards ${sorting ? 'is-sorting' : ''} ${drag ? 'is-resizing' : ''} ${display.autoFillGrid ? 'packed-html' : ''}`}
+        ref={cardsRef} style={packed ? { height: packed.height } : undefined}>
         {filteredPages.map((page) => {
           const size = cardSizeOf(page);
+          const position = packed?.positions[page.path];
           const editing = editingPath === page.path;
           // v243: 拖边框改大小时，预览按「按下手柄那一刻的尺寸」排版 —— 外框跟着鼠标变，
           // iframe 的宽高和缩放一动不动，省掉每帧一次整页重排（这就是卡顿的大头）。
@@ -655,6 +660,7 @@ export function HtmlGallery({ directory, onContextMenuPage }: HtmlGalleryProps) 
               path={page.path}
               className={`html-card ${drag?.path === page.path ? 'resizing' : ''} ${frameColor ? 'has-custom-color' : ''} ${hidden ? 'is-hidden' : ''}`}
               style={{
+                ...(position ? { position: 'absolute', left: position.x, top: position.y } : {}),
                 width: `${size.width}px`,
                 height: `${size.height}px`,
                 ...(frameColor ? { '--html-accent': frameColor } : {}),
@@ -773,6 +779,7 @@ export function HtmlGallery({ directory, onContextMenuPage }: HtmlGalleryProps) 
             containerRef={cardsRef}
             itemSelector=".html-card[data-html-path]"
             dataKey="htmlPath"
+            layoutKey={packed}
             className="html-color-clusters"
             segmentClassName="html-color-cluster-segment"
             pad={6}

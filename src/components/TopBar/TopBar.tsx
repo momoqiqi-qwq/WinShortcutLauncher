@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent, type ReactNode, type RefObject } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent, type ReactNode, type RefObject } from 'react';
 import { DndContext, DragEndEvent, KeyboardSensor, PointerSensor, closestCenter, useSensor, useSensors } from '@dnd-kit/core';
 import { SortableContext, arrayMove, horizontalListSortingStrategy, sortableKeyboardCoordinates, useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
@@ -6,7 +6,7 @@ import { Archive, ArrowDownAZ, Files, Images, Inbox, Minus, Pin, PinOff, Plus, R
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { invoke } from '@tauri-apps/api/core';
 import { useAppStore } from '../../stores/appStore';
-import { byOrder } from '../../lib/sort';
+import { byOrder, compareName } from '../../lib/sort';
 import { WINDOW_CONTROL_ENTRIES, resolveWindowControlOrder } from '../../lib/windowControls';
 import { addHiddenWindowControl, canHideWindowControl, hideWindowControlInOtherConfigProfiles } from '../../lib/windowControlVisibility';
 import { getActiveConfigProfileId, listConfigProfiles, saveConfigProfileConfig } from '../../lib/configProfiles';
@@ -15,10 +15,11 @@ import { requestSettingsSection } from '../../lib/settingsCatalog';
 import type { Group, WindowControlId } from '../../types';
 import { QuickSettingsMenu } from './QuickSettingsMenu';
 import { ConfigProfilesMenu } from './ConfigProfilesMenu';
-import { MultiAccountDialog } from './MultiAccountDialog';
 import { WindowControlMenu, type WindowControlMenuAnchor } from './WindowControlMenu';
 import { usePresenceTransition } from '../../hooks/usePresenceTransition';
 import { useLinkDropUnread } from '../../lib/linkDrop';
+
+const MultiAccountDialog = lazy(() => import('./MultiAccountDialog').then(m => ({ default: m.MultiAccountDialog })));
 
 /** V250：链接父目录在顶栏组标签右上角挂的小字。 */
 const LINK_GROUP_BADGE_TEXT = '链接';
@@ -759,8 +760,9 @@ export function TopBar({
     if (savedOrder) {
       // 还原：按保存的顺序排（跳过已删除的父目录），保存之后新增的父目录接在后面
       const savedSet = new Set(savedOrder);
+      const current = new Set(ids);
       reorderGroups([
-        ...savedOrder.filter((id) => ids.includes(id)),
+        ...Array.from(savedSet).filter((id) => current.has(id)),
         ...ids.filter((id) => !savedSet.has(id)),
       ]);
       updateDisplay({ sortGroupsSavedOrder: null });
@@ -770,7 +772,7 @@ export function TopBar({
     updateDisplay({ sortGroupsSavedOrder: ids });
     const sortedIds = groups
       .slice()
-      .sort((a, b) => String(a.name ?? '').localeCompare(String(b.name ?? ''), 'zh-Hans-CN', { numeric: true, sensitivity: 'base' }))
+      .sort(compareName)
       .map((group) => group.id);
     reorderGroups(sortedIds);
   }
@@ -965,7 +967,11 @@ export function TopBar({
           closing={configProfilesPresence.closing}
         />
       )}
-      {multiAccountPresence.rendered && <MultiAccountDialog closing={multiAccountPresence.closing} panelRef={(node) => { multiAccountPanelRef.current = node; }} onClose={() => setMultiAccountOpen(false)} />}
+      {multiAccountPresence.rendered && (
+        <Suspense fallback={null}>
+          <MultiAccountDialog closing={multiAccountPresence.closing} panelRef={(node) => { multiAccountPanelRef.current = node; }} onClose={() => setMultiAccountOpen(false)} />
+        </Suspense>
+      )}
       {controlMenu && (
         <WindowControlMenu
           anchor={controlMenu.anchor}

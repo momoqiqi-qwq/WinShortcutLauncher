@@ -3,7 +3,7 @@ import { SETTINGS_TAB_EVENT } from '../lib/settingsCatalog';
 
 // v162: 设置面板、全局搜索、中转站、图片浏览器、拖入导入对话框改为按需加载。
 // 它们在启动时都不可见，却占了主包的一大块；拆成独立 chunk 后首屏要解析的 JS 明显变少。
-// 启动后空闲时会预加载，所以第一次打开时基本不会感到延迟。
+// 只预热设置和全局搜索，避免空闲时把不常用的面板也全部解析。
 
 const loadSettingsPanel = () => import('./Settings/SettingsPanel');
 const loadGlobalSearch = () => import('./GlobalSearch/GlobalSearch');
@@ -23,32 +23,34 @@ const DropImportDialog = lazy(() => loadDropImportDialog().then((m) => ({ defaul
 // v260: Link Drop 收件箱 —— 只有从浏览器扩展收到链接时才用得上。
 const LinkDrop = lazy(() => loadLinkDrop().then((m) => ({ default: m.LinkDrop })));
 
-/** 空闲时把所有按需面板的代码预先拉下来。失败无所谓，真正打开时会再加载一次。 */
+/** 常用面板空闲预热；其他面板由各自的 lazy 入口按需加载。 */
 export function preloadDeferredPanels() {
-  return Promise.all([
-    loadSettingsPanel(),
-    loadGlobalSearch(),
-    loadTransferStation(),
-    loadImageBrowser(),
-    loadImageViewer(),
-    loadDropImportDialog(),
-    loadLinkDrop(),
-  ]).catch(() => undefined);
+  return Promise.all([loadSettingsPanel(), loadGlobalSearch()]).catch(() => undefined);
 }
 
 /** 启动后延迟一会儿、并等浏览器空闲时再预加载，不和首屏渲染抢时间。 */
 export function useDeferredPanelPreload(delayMs = 1500) {
   useEffect(() => {
     let idleHandle: number | undefined;
-    const timer = window.setTimeout(() => {
+    function schedule() {
+      if (document.hidden) {
+        document.addEventListener('visibilitychange', schedule, { once: true });
+        return;
+      }
       if (typeof window.requestIdleCallback === 'function') {
-        idleHandle = window.requestIdleCallback(() => void preloadDeferredPanels(), { timeout: 4000 });
+        idleHandle = window.requestIdleCallback(() => {
+          idleHandle = undefined;
+          if (document.hidden) schedule();
+          else void preloadDeferredPanels();
+        }, { timeout: 4000 });
       } else {
         void preloadDeferredPanels();
       }
-    }, delayMs);
+    }
+    const timer = window.setTimeout(schedule, delayMs);
     return () => {
       window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', schedule);
       if (idleHandle !== undefined && typeof window.cancelIdleCallback === 'function') {
         window.cancelIdleCallback(idleHandle);
       }

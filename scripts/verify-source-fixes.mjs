@@ -158,7 +158,7 @@ const checks = [
   ['src/hooks/useGlobalShortcutRouter.ts', /KeyC[\s\S]*?copyItemsToClipboard[\s\S]*?KeyX[\s\S]*?cutItemsToClipboard[\s\S]*?KeyV[\s\S]*?pasteItemsToDirectory/, 'v167 Ctrl+C / Ctrl+X / Ctrl+V project flow must keep this order'],
   ['src/hooks/useGlobalShortcutRouter.ts', /cutItemsToClipboard[\s\S]*?cutDirectoryToClipboard[\s\S]*?cutGroupToClipboard/, 'v167 Ctrl+X must cover items, directories and groups'],
   ['src/stores/appStore/slices/itemSlice.ts', /cutItemsToClipboard:[\s\S]*?itemClipboardMode:\s*'cut'/, 'v167 item cut must flag the clipboard as cut'],
-  ['src/stores/appStore/slices/itemSlice.ts', /itemClipboardMode === 'cut'[\s\S]*?existing\.has\(item\.id\)/, 'v168 cut paste must not resurrect items that were deleted before pasting'],
+  ['src/stores/appStore/slices/itemSlice.ts', /function moveExistingItems[\s\S]*?collectItemsByIds\(groups, ids\)[\s\S]*?itemClipboardMode === 'cut'[\s\S]*?moveExistingItems\(state\.groups, clipboard\.map\(\(item\) => item\.id\)/, 'v168 cut paste must not resurrect items that were deleted before pasting'],
   ['src/stores/appStore/slices/navigationSlice.ts', /cutDirectoryToClipboard:[\s\S]*?cutGroupToClipboard:[\s\S]*?pasteGroupIntoGroupFromClipboard:/, 'v167 navigation clipboard must expose directory/group cut and group merge-paste'],
   ['src/stores/appStore/slices/navigationSlice.ts', /if \(get\(\)\.groups\.length >= before\) return null/, 'v168 merge-paste must verify the merge really happened'],
   ['src/stores/appStore/slices/navigationSlice.ts', /selectionPointsAtSource/, 'v168 merging a group must move the selection off the deleted group'],
@@ -186,6 +186,9 @@ const checks = [
   ['src/components/ContextMenu/HtmlPageContextMenu.tsx', /setHtmlPageHidden\(/, 'v196 the HTML card context menu must offer hide/unhide'],
   ['src-tauri/src/lib.rs', /version_item[\s\S]*?package_info\(\)\.version[\s\S]*?&version_item,\s*&version_separator,/, 'v221 the tray menu must show the current version as its first (disabled) item'],
   ['src-tauri/src/lib.rs', /MenuItem::with_id\(\s*app,\s*"version",[\s\S]*?false,\s*None::<&str>/, 'v221 the tray version row must stay disabled so it cannot be clicked'],
+  ['src/lib/textLink.ts', /shouldOpenTextLink[\s\S]*?findOpenableTextLink/, 'v290 text box links must resolve Ctrl+click gestures to http/https anchors'],
+  ['src/components/ContentArea/ItemCard.tsx', /const href = shouldOpenTextLink\(event\);[\s\S]*?void openTextLink\(href\);/, 'v290 Ctrl+click on a text-box link must be intercepted before the card copy/select path'],
+  ['src/components/ContentArea/ItemCard.tsx', /async function openTextLink\(href: string\)[\s\S]*?launchTextLink\(href, item\)/, 'v290 text-box links must open through launchTextLink with the card item route'],
 ];
 
 const forbidden = [

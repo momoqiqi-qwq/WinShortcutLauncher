@@ -49,7 +49,7 @@ export const useImageViewerStore = create<ImageViewerState>()((set, get) => ({
     const safe = Math.min(Math.max(Math.trunc(index), 0), entries.length - 1);
     set({ open: true, entries, index: safe });
   },
-  close: () => set({ open: false }),
+  close: () => set({ open: false, entries: [], index: 0 }),
   goto: (index) => {
     const { entries } = get();
     if (!entries.length) return;
@@ -61,31 +61,17 @@ export const useImageViewerStore = create<ImageViewerState>()((set, get) => ({
     const next = (index + delta + entries.length) % entries.length;
     set({ index: next });
   },
-  // 同目录其它图片是「先开后补」的：打开时不阻塞首帧，补齐后按 path 找回当前这张。
+  // 同一路径可能挂在多个项目上，补齐后要保留各自的框选和写回目标。
   replaceEntries: (entries) => {
     const { open, entries: current, index } = get();
     if (!open || entries.length === 0) return;
-    const anchor = current[index]?.path;
-    const nextIndex = anchor ? entries.findIndex((item) => item.path === anchor) : -1;
-    set({ entries, index: nextIndex >= 0 ? nextIndex : Math.min(index, entries.length - 1) });
+    const anchor = current[index];
+    const nextIndex = entries.findIndex((item) => anchor?.itemId
+      ? item.itemId === anchor.itemId && item.path === anchor.path
+      : item.path === anchor?.path);
+    if (nextIndex >= 0) set({ entries, index: nextIndex });
   },
 }));
-
-/** 从任意地方打开预览（卡片双击、右键菜单都走它）。 */
-export function openImagePreview(entry: ImageViewerEntry, others: ImageViewerEntry[] = []): void {
-  const list = others.length ? others : [entry];
-  const index = Math.max(0, list.findIndex((item) => item.path === entry.path));
-  useImageViewerStore.getState().openAt(list, index);
-}
-
-export function closeImagePreview(): void {
-  useImageViewerStore.getState().close();
-}
-
-/** 补齐同目录其它图片后调用 —— 当前正在看的那张不会跳走。 */
-export function updateImagePreviewEntries(entries: ImageViewerEntry[]): void {
-  useImageViewerStore.getState().replaceEntries(entries);
-}
 
 /** `useStableEdgeDock` 的 paused 判断用：预览层开着时不该触发贴边隐藏。 */
 export function useImagePreviewOpen(): boolean {

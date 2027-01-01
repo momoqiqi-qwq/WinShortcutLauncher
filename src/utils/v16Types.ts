@@ -89,6 +89,8 @@ export interface ImageBrowserSettings {
    * 空串 = 不指定，交给系统对话框自己决定位置（目录被改名/盘没挂上时也是这个效果）。
    */
   addImageDir: string;
+  /** 新建图片卡片和图片浏览器条目时自动保留本地副本。 */
+  autoSaveImageCopy: boolean;
   /** v232：取字引擎。`local` = 内置 PP-OCRv6（逐字可选），`quicker` = 走 Quicker 的识字服务（纯文本）。 */
   ocrEngine: 'local' | 'quicker';
   quickerOcr: QuickerOcrConfig;
@@ -98,6 +100,8 @@ export interface ImageBrowserItem {
   id: string;
   name: string;
   path: string;
+  /** 预览使用副本，拖出、移动等文件操作仍使用原路径。 */
+  copyPath?: string;
   groupId?: string;
   dataUrl?: string;
   addedAt: number;
@@ -189,6 +193,7 @@ export const DEFAULT_IMAGE_BROWSER_SETTINGS: ImageBrowserSettings = {
   showClearButton: true,
   showActiveActions: true,
   addImageDir: DEFAULT_ADD_IMAGE_DIR,
+  autoSaveImageCopy: true,
   ocrEngine: 'local',
   quickerOcr: { port: 668, secure: true, token: '', action: '', maxWaitMs: 30000, delivery: 'returnValue' },
 };

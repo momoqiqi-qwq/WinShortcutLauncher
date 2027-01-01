@@ -1,7 +1,9 @@
 import { cloneShortcutItemsForCopy, snapshotShortcutItems } from '../../../lib/itemCopy';
-import { orderIds, reindex, restoreCustomOrder } from '../../../lib/sort';
+import { forwardItemsToLinkSource } from '../../../lib/linkItemForward';
+import { mapDirectories } from '../mapDirectories';
+import { orderIds, reindex, reorderByIds, restoreCustomOrder } from '../../../lib/sort';
 import type { Directory, Group, ShortcutItem } from '../../../types';
-import type { AppSliceCreator, ItemActions } from '../types';
+import type { AppSliceCreator, AppState, ItemActions } from '../types';
 import { rangeIds } from '../../../lib/navSelection';
 
 function collectItemsByIds(groups: readonly Group[], itemIds: readonly string[]): ShortcutItem[] {
@@ -21,6 +23,35 @@ function collectItemsByIds(groups: readonly Group[], itemIds: readonly string[])
     if (found.size === wanted.size) break;
   }
   return uniqueIds.map((id) => found.get(id)).filter(Boolean) as ShortcutItem[];
+}
+
+function editItem(state: AppState, id: string, edit: (item: ShortcutItem) => ShortcutItem) {
+  const groups = mapDirectories(state.groups, (dir) => {
+    const index = dir.items.findIndex((item) => item.id === id);
+    if (index < 0) return dir;
+    const updated = edit(dir.items[index]);
+    if (updated === dir.items[index]) return dir;
+    const items = dir.items.slice();
+    items[index] = updated;
+    return { ...dir, items };
+  });
+  return groups === state.groups ? state : { groups };
+}
+
+// 多选移动与剪切粘贴都按指定顺序取当前项目，目标无效时不动源目录。
+function moveExistingItems(groups: Group[], ids: string[], directoryId: string) {
+  const target = groups.flatMap((group) => group.directories).find((dir) => dir.id === directoryId);
+  if (!target || (target.kind ?? 'normal') !== 'normal') return null;
+  const alreadyThere = new Set(target.items.map((item) => item.id));
+  const moving = collectItemsByIds(groups, ids).filter((item) => !alreadyThere.has(item.id));
+  const movedIds = new Set(moving.map((item) => item.id));
+  if (!moving.length) return { groups, movedIds };
+  const updated = mapDirectories(groups, (dir) => {
+    if (dir === target) return { ...dir, items: reindex([...dir.items, ...moving]) };
+    if (!dir.items.some((item) => movedIds.has(item.id))) return dir;
+    return { ...dir, items: reindex(dir.items.filter((item) => !movedIds.has(item.id))) };
+  });
+  return { groups: updated, movedIds };
 }
 
 /**
@@ -55,21 +86,14 @@ function withItemSortMode(directory: Directory, mode: string): Directory {
 }
 
 export const createItemSlice: AppSliceCreator<ItemActions> = (set, get) => ({
-  reorderItems: (directoryId, itemIds) => set((state) => ({
-    groups: state.groups.map((group) => ({
-      ...group,
-      directories: group.directories.map((dir) => {
-        if (dir.id !== directoryId || (dir.kind ?? 'normal') !== 'normal') return dir;
-        const items = itemIds
-          .map((id, index) => {
-            const item = dir.items.find((entry) => entry.id === id);
-            return item ? { ...item, order: index } : undefined;
-          })
-          .filter(Boolean) as typeof dir.items;
-        return { ...dir, items };
-      }),
-    })),
-  })),
+  reorderItems: (directoryId, itemIds) => set((state) => {
+    const groups = mapDirectories(state.groups, (dir) => {
+      if (dir.id !== directoryId || (dir.kind ?? 'normal') !== 'normal') return dir;
+      const items = reorderByIds(dir.items, itemIds);
+      return items === dir.items ? dir : { ...dir, items };
+    });
+    return groups === state.groups ? state : { groups };
+  }),
   // v254: 点一次就顺手把「连选起点」挪过来，下一次 Shift 从这里量。
   selectItem: (itemId, append = false) => set((state) => {
     if (!append) return { selectedItemIds: [itemId], itemSelectionAnchor: itemId, selectedNavTarget: null };
@@ -105,7 +129,7 @@ export const createItemSlice: AppSliceCreator<ItemActions> = (set, get) => ({
   setItemViewOrder: (itemIds) => set((state) => {
     const same = itemIds.length === state.itemViewOrder.length
       && itemIds.every((id, index) => id === state.itemViewOrder[index]);
-    return same ? {} : { itemViewOrder: itemIds };
+    return same ? state : { itemViewOrder: itemIds };
   }),
   beginMultiSelect: (itemId) => set((state) => ({
     multiSelectMode: true,
@@ -116,15 +140,7 @@ export const createItemSlice: AppSliceCreator<ItemActions> = (set, get) => ({
   })),
   finishMultiSelect: () => set({ multiSelectMode: false, selectedItemIds: [], itemSelectionAnchor: null }),
   clearSelection: () => set({ selectedItemIds: [], multiSelectMode: false, itemSelectionAnchor: null }),
-  setItemLabelLines: (itemId, lines) => set((state) => ({
-    groups: state.groups.map((group) => ({
-      ...group,
-      directories: group.directories.map((dir) => ({
-        ...dir,
-        items: dir.items.map((item) => (item.id === itemId ? { ...item, labelLines: lines } : item)),
-      })),
-    })),
-  })),
+  setItemLabelLines: (itemId, lines) => get().updateItem(itemId, { labelLines: lines }),
   applyDisplayToAllItems: (lines) => set((state) => {
     const nextLines = lines ?? state.display.labelLines;
     return {
@@ -137,20 +153,25 @@ export const createItemSlice: AppSliceCreator<ItemActions> = (set, get) => ({
       })),
     };
   }),
-  addItems: (groupId, directoryId, items) => set((state) => ({
-    groups: state.groups.map((group) =>
-      group.id === groupId
-        ? {
-            ...group,
-            directories: group.directories.map((dir) =>
-              dir.id === directoryId
-                ? { ...dir, kind: dir.kind ?? 'normal', items: reindex([...dir.items, ...items]) }
-                : dir,
-            ),
-          }
-        : group,
-    ),
-  })),
+  addItems: (groupId, directoryId, items) => {
+    // v287: 目标是链接目录时写进源目录（源那边也长卡片），本地不留副本 ——
+    // 镜像同步会把这份带进来。源写不进去才退回本地添加，由转发函数自己兜。
+    if (forwardItemsToLinkSource(groupId, directoryId, items)) return;
+    set((state) => ({
+      groups: state.groups.map((group) =>
+        group.id === groupId
+          ? {
+              ...group,
+              directories: group.directories.map((dir) =>
+                dir.id === directoryId
+                  ? { ...dir, kind: dir.kind ?? 'normal', items: reindex([...dir.items, ...items]) }
+                  : dir,
+              ),
+            }
+          : group,
+      ),
+    }));
+  },
   clearDirectoryItems: (directoryId) => set((state) => ({
     selectedItemIds: [],
     groups: state.groups.map((group) => ({
@@ -170,44 +191,27 @@ export const createItemSlice: AppSliceCreator<ItemActions> = (set, get) => ({
     });
     return hit ? { groups } : {};
   }),
-  deleteSelectedItems: () => set((state) => {
-    const ids = new Set(state.selectedItemIds);
-    return {
-      selectedItemIds: [],
-      groups: state.groups.map((group) => ({
-        ...group,
-        directories: group.directories.map((dir) => ({
-          ...dir,
-          items: reindex(dir.items.filter((item) => !ids.has(item.id))),
-        })),
-      })),
-    };
-  }),
+  deleteSelectedItems: () => { get().deleteItemsByIds(get().selectedItemIds); },
   deleteItemsByIds: (itemIds) => {
     const ids = new Set(itemIds.filter(Boolean));
     if (!ids.size) return 0;
     let removed = 0;
-    set((state) => ({
-      selectedItemIds: state.selectedItemIds.filter((id) => !ids.has(id)),
-      groups: state.groups.map((group) => ({
-        ...group,
-        directories: group.directories.map((dir) => {
-          const next = dir.items.filter((item) => !ids.has(item.id));
-          removed += dir.items.length - next.length;
-          return next.length === dir.items.length ? dir : { ...dir, items: reindex(next) };
-        }),
-      })),
-    }));
+    set((state) => {
+      const groups = mapDirectories(state.groups, (dir) => {
+        if (!dir.items.some((item) => ids.has(item.id))) return dir;
+        const next = dir.items.filter((item) => !ids.has(item.id));
+        removed += dir.items.length - next.length;
+        return { ...dir, items: reindex(next) };
+      });
+      const selectedItemIds = state.selectedItemIds.filter((id) => !ids.has(id));
+      if (!removed && selectedItemIds.length === state.selectedItemIds.length) return state;
+      return { groups, selectedItemIds };
+    });
     return removed;
   },
-  updateItem: (itemId, patch) => set((state) => ({
-    groups: state.groups.map((group) => ({
-      ...group,
-      directories: group.directories.map((dir) => ({
-        ...dir,
-        items: dir.items.map((item) => (item.id === itemId ? { ...item, ...patch } : item)),
-      })),
-    })),
+  updateItem: (itemId, patch) => set((state) => editItem(state, itemId, (item) => {
+    const keys = Object.keys(patch) as (keyof ShortcutItem)[];
+    return keys.every((key) => Object.is(item[key], patch[key])) ? item : { ...item, ...patch };
   })),
   copyItemToDirectory: (itemId, directoryId) => {
     get().copyItemsToDirectory([itemId], directoryId);
@@ -229,29 +233,17 @@ export const createItemSlice: AppSliceCreator<ItemActions> = (set, get) => ({
     }));
     return copied;
   },
-  moveItemToDirectory: (itemId, directoryId) => set((state) => {
-    const item = get().getItemById(itemId);
-    if (!item) return state;
-    const sourceDirectory = state.groups
-      .flatMap((group) => group.directories)
-      .find((dir) => dir.items.some((entry) => entry.id === itemId));
-    if (sourceDirectory?.id === directoryId) return state;
-    return {
-      selectedItemIds: state.selectedItemIds.filter((id) => id !== itemId),
-      groups: state.groups.map((group) => ({
-        ...group,
-        directories: group.directories.map((dir) => {
-          if (dir.items.some((entry) => entry.id === itemId)) {
-            return { ...dir, items: reindex(dir.items.filter((entry) => entry.id !== itemId)) };
-          }
-          if (dir.id === directoryId) {
-            return { ...dir, items: reindex([...dir.items, { ...item, order: dir.items.length }]) };
-          }
-          return dir;
-        }),
-      })),
-    };
-  }),
+  moveItemToDirectory: (itemId, directoryId) => { get().moveItemsToDirectory([itemId], directoryId); },
+  moveItemsToDirectory: (itemIds, directoryId) => {
+    const state = get();
+    const moved = moveExistingItems(state.groups, itemIds, directoryId);
+    if (!moved?.movedIds.size) return 0;
+    set({
+      groups: moved.groups,
+      selectedItemIds: state.selectedItemIds.filter((id) => !moved.movedIds.has(id)),
+    });
+    return moved.movedIds.size;
+  },
   duplicateItem: (itemId) => set((state) => {
     let duplicated = false;
     return {
@@ -300,42 +292,10 @@ export const createItemSlice: AppSliceCreator<ItemActions> = (set, get) => ({
 
     // v167: 剪切模式 = 移动 —— 保留原 id（和「移动到父目录」一致），从原位置删掉。
     if (state.itemClipboardMode === 'cut') {
-      const target = state.groups
-        .flatMap((group) => group.directories)
-        .find((directory) => directory.id === directoryId);
-      if (!target || (target.kind ?? 'normal') !== 'normal') return 0;
-      const alreadyThere = new Set(target.items.map((item) => item.id));
-      // 剪切之后、粘贴之前就被删掉的那几项不再从快照里“复活”：只搬此刻还真实存在的项目。
-      const existing = new Set(
-        state.groups.flatMap((group) => group.directories.flatMap((directory) => directory.items.map((item) => item.id))),
-      );
-      const moving = clipboard.filter((item) => !alreadyThere.has(item.id) && existing.has(item.id));
-      const movingIds = new Set(moving.map((item) => item.id));
-      if (!moving.length) {
-        set({ itemClipboard: [], itemClipboardMode: 'copy', selectedItemIds: [] });
-        return 0;
-      }
-      set((current) => ({
-        groups: current.groups.map((group) => ({
-          ...group,
-          directories: group.directories.map((directory) => {
-            if (directory.id === directoryId && (directory.kind ?? 'normal') === 'normal') {
-              return {
-                ...directory,
-                items: reindex([...directory.items, ...moving.map((item, index) => ({ ...item, order: directory.items.length + index }))]),
-              };
-            }
-            if (directory.items.some((item) => movingIds.has(item.id))) {
-              return { ...directory, items: reindex(directory.items.filter((item) => !movingIds.has(item.id))) };
-            }
-            return directory;
-          }),
-        })),
-        itemClipboard: [],
-        itemClipboardMode: 'copy',
-        selectedItemIds: [],
-      }));
-      return moving.length;
+      const moved = moveExistingItems(state.groups, clipboard.map((item) => item.id), directoryId);
+      if (!moved) return 0;
+      set({ groups: moved.groups, itemClipboard: [], itemClipboardMode: 'copy', selectedItemIds: [] });
+      return moved.movedIds.size;
     }
 
     let pasted = 0;
@@ -354,23 +314,11 @@ export const createItemSlice: AppSliceCreator<ItemActions> = (set, get) => ({
     return pasted;
   },
   clearItemClipboard: () => set({ itemClipboard: [], itemClipboardMode: 'copy' }),
-  recordItemLaunch: (itemId) => set((state) => ({
-    groups: state.groups.map((group) => ({
-      ...group,
-      directories: group.directories.map((dir) => ({
-        ...dir,
-        items: dir.items.map((item) =>
-          item.id === itemId
-            ? {
-                ...item,
-                launchCount: Math.max(0, item.launchCount ?? 0) + 1,
-                lastLaunchedAt: Date.now(),
-              }
-            : item,
-        ),
-      })),
-    })),
-  })),
+  recordItemLaunch: (itemId) => set((state) => editItem(state, itemId, (item) => ({
+    ...item,
+    launchCount: Math.max(0, item.launchCount ?? 0) + 1,
+    lastLaunchedAt: Date.now(),
+  }))),
   clearLaunchStats: () => set((state) => ({
     groups: state.groups.map((group) => ({
       ...group,

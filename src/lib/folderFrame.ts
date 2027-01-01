@@ -23,12 +23,7 @@ export const FOLDER_FRAME_MIN_HEIGHT = 120;
 export const FOLDER_FRAME_MAX_WIDTH = 1200;
 export const FOLDER_FRAME_MAX_HEIGHT = 1200;
 
-/**
- * 框里最多画多少条。
- *
- * 一个文件夹可能有几千项，全画进 DOM 会让整张卡片卡住（卡片本身在网格里，还会跟着
- * 拖拽重排）。超出这个数就不再画，卡片上显示「还有 N 项」，想看全的点开真实文件夹。
- */
+/** 文件夹框每批渲染的条数，滚动或键盘浏览到末尾时再追加。 */
 export const FOLDER_FRAME_LIST_LIMIT = 200;
 
 /** 默认列法：只列子文件夹（最常用的「项目入口」场景）。 */
